@@ -1,6 +1,7 @@
 <?php
 include 'dbConn.php';
 session_start();
+date_default_timezone_set('Asia/Kuala_Lumpur');
 require_once __DIR__ . '/schedule_Manager.php';
 $errors = [];
 $message = '';
@@ -62,11 +63,17 @@ function parseAndSaveSubtasks($conn, $assignmentID, $subTasksInput) {
         $isCompleted = false;
 
         if (is_array($item)) {
-            $desc = $item['subTaskDescription'] ?? $item['text'] ?? '';
+            $desc = $item['subTaskDescription']
+                 ?? $item['text']
+                 ?? $item['description']
+                 ?? $item['title']
+                 ?? $item['step']
+                 ?? $item['task']
+                 ?? '';
             $isCompleted = !empty($item['isCompleted']) || !empty($item['checked']);
         } else if (is_string($item)) {
             $itemStr = trim($item);
-            if (empty($itemStr)) continue;
+            if ($itemStr === '') continue;
 
             if (preg_match('/^\[(x|X)\]\s*(.*)/', $itemStr, $matches)) {
                 $isCompleted = true;
@@ -80,16 +87,16 @@ function parseAndSaveSubtasks($conn, $assignmentID, $subTasksInput) {
             }
         }
 
-        // Clean up leading dashes or bullet symbols
-        $desc = preg_replace('/^[\-\*•\>]\s*/', '', trim($desc));
+        // Safely strip leading bullets without risking NULL on UTF-8 characters
+        $cleaned = preg_replace('/^[\-\*•\>]\s*/u', '', trim((string)$desc));
+        $desc = ($cleaned !== null) ? trim($cleaned) : trim((string)$desc);
         if ($desc === '') continue;
 
-        $insertStmt->execute([
-            ':assignmentID' => $assignmentID,
-            ':subTaskDescription' => $desc,
-            ':isCompleted' => $isCompleted ? 'true' : 'false',
-            ':orderNo' => $orderNo++
-        ]);
+        $insertStmt->bindValue(':assignmentID', (int)$assignmentID, PDO::PARAM_INT);
+        $insertStmt->bindValue(':subTaskDescription', $desc, PDO::PARAM_STR);
+        $insertStmt->bindValue(':isCompleted', (bool)$isCompleted, PDO::PARAM_BOOL);
+        $insertStmt->bindValue(':orderNo', $orderNo++, PDO::PARAM_INT);
+        $insertStmt->execute();
     }
 }
 
@@ -117,7 +124,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
         $pdfFile = trim($input['pdfFile'] ?? '');
         $pdfHash = null;
 
-        $filePath = ($pdfFile !== '') ? __DIR__ . '/uploads/assignments/' . $pdfFile : null;
+        $filePath = ($pdfFile !== '') ? __DIR__ . '/uploads/assignments/' . basename($pdfFile) : null;
 
         // Cleanup helper to delete orphaned PDF on validation failure
         $cleanupPdf = function() use ($filePath) {
@@ -127,7 +134,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
         };
 
         if ($assignmentTitle === '' || !$courseID || $dueDate === '') {
-            echo json_encode(['success' => false, 'error' => 'Title, course, and due date are required']);
+            $cleanupPdf();
+            echo json_encode(['success' => false, 'error' => 'Title, course, and due date are required.']);
             exit;
         }
 
@@ -136,11 +144,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
             $currentDate = new DateTime('today');
             $assignmentDate = new DateTime($dueDate);
             if ($assignmentDate < $currentDate) {
-                echo json_encode(['success' => false, 'error' => 'The assignment due date has already passed. Please upload a valid upcoming assignment.']);
+                $cleanupPdf();
+                echo json_encode(['success' => false, 'error' => 'The assignment due date (' . $dueDate . ') has already passed. Please upload an upcoming assessment.']);
                 exit;
             }
         } catch (Exception $e) {
-            echo json_encode(['success' => false, 'error' => 'Invalid date format.']);
+            $cleanupPdf();
+            echo json_encode(['success' => false, 'error' => 'Invalid due date format detected.']);
             exit;
         }
 
@@ -152,27 +162,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
             ');
             $courseCheck->execute([':courseID' => $courseID, ':studentID' => $studentID]);
             if (!$courseCheck->fetch()) {
-                echo json_encode(['success' => false, 'error' => 'Course not found or unauthorized']);
+                $cleanupPdf();
+                echo json_encode(['success' => false, 'error' => 'Selected course was not found or is unauthorized.']);
                 exit;
             }
 
-            if ($pdfFile !== '') {
-                $filePath = __DIR__ . '/uploads/assignments/' . $pdfFile; 
-                if (file_exists($filePath)) {
-                    $pdfHash = hash_file('sha256', $filePath);
-                    
-                    $hashCheck = $conn->prepare('
-                        SELECT 1 FROM "Assignment" a
-                        JOIN "Course" c ON a."courseID" = c."courseID"
-                        JOIN "SemesterPlan" s ON c."semesterID" = s."semesterID"
-                        WHERE s."studentID" = :studentID AND a."pdfHash" = :pdfHash
-                        LIMIT 1
-                    ');
-                    $hashCheck->execute([':studentID' => $studentID, ':pdfHash' => $pdfHash]);
-                    if ($hashCheck->fetch()) {
-                        echo json_encode(['success' => false, 'error' => 'This assessment document has already been uploaded.']);
-                        exit;
-                    }
+            if ($pdfFile !== '' && $filePath && file_exists($filePath)) {
+                $pdfHash = hash_file('sha256', $filePath);
+                
+                $hashCheck = $conn->prepare('
+                    SELECT 1 FROM "Assignment" a
+                    JOIN "Course" c ON a."courseID" = c."courseID"
+                    JOIN "SemesterPlan" s ON c."semesterID" = s."semesterID"
+                    WHERE s."studentID" = :studentID AND a."pdfHash" = :pdfHash
+                    LIMIT 1
+                ');
+                $hashCheck->execute([':studentID' => $studentID, ':pdfHash' => $pdfHash]);
+                if ($hashCheck->fetch()) {
+                    $cleanupPdf();
+                    echo json_encode(['success' => false, 'error' => 'This exact assessment PDF has already been uploaded.']);
+                    exit;
                 }
             }
 
@@ -195,11 +204,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
             ]);
             
             if ($dupCheck->fetch()) {
+                $cleanupPdf();
                 echo json_encode(['success' => false, 'error' => 'Duplicate detected: An assessment with this title and type already exists for this course.']);
                 exit;
             }
 
+            $conn->beginTransaction(); // <-- ADD THIS
+
             $priorityLevel = calculatePriority($dueDate);
+
+            // Use empty string '' when no PDF is uploaded so NOT NULL on "pdfFile" does not fail
+            // (empty('') still evaluates to true in PHP, so the PDF icon remains hidden)
+            $dbPdfFile = ($pdfFile === '') ? '' : basename($pdfFile);
 
             $stmt = $conn->prepare('
                 INSERT INTO "Assignment" (
@@ -220,7 +236,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
                 ':dueTime'         => $dueTime !== '' ? $dueTime : null,
                 ':taskStatus'      => $taskStatus,
                 ':priorityLevel'   => $priorityLevel,
-                ':pdfFile'         => $pdfFile === '' ? null : $pdfFile,
+                ':pdfFile'         => $dbPdfFile,
                 ':pdfHash'         => $pdfHash,
                 ':assignmentType'  => $assignmentType,
                 ':studentID'       => $studentID
@@ -230,6 +246,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
 
             // Save Subtasks into SubTask table
             parseAndSaveSubtasks($conn, $newAssignmentID, $subTasks);
+
+            $conn->commit(); // <-- ADD THIS
 
             // Generate schedule + notifications for this assignment
             try {
@@ -267,7 +285,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
             echo json_encode(['success' => true]);
             exit;
         } catch (PDOException $e) {
-            echo json_encode(['success' => false, 'error' => 'Failed to add assessment.']);
+            if ($conn->inTransaction()) { // <-- ADD THESE 3 LINES
+                $conn->rollBack();
+            }
+            $cleanupPdf();
+            echo json_encode([
+                'success' => false,
+                'error' => 'Database error: ' . $e->getMessage()
+            ]);
             exit;
         }
     }
@@ -580,6 +605,305 @@ try {
     <title>Assignments - PlanGenius</title>
     <link rel="stylesheet" href="css/style.css">
     <script src="https://unpkg.com/@phosphor-icons/web"></script>
+    <style>
+        /* Enhanced Smart PDF Upload Modal Styles */
+        #addAssignmentModal {
+            max-width: 520px;
+            border-radius: 16px;
+        }
+
+        .smart-modal-header {
+            padding: 20px 24px 16px;
+            background: linear-gradient(180deg, #f8fafc 0%, #ffffff 100%);
+            border-bottom: 1px solid #e2e8f0;
+        }
+
+        .smart-modal-title-group {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .smart-modal-icon {
+            width: 40px;
+            height: 40px;
+            border-radius: 10px;
+            background: #eef2ff;
+            color: #4f46e5;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 20px;
+            flex-shrink: 0;
+        }
+
+        .smart-modal-subtitle {
+            font-size: 12.5px;
+            color: #64748b;
+            margin-top: 2px;
+        }
+
+        .smart-step-block {
+            margin-bottom: 20px;
+            transition: opacity 0.25s ease;
+        }
+
+        .smart-step-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 10px;
+        }
+
+        .smart-step-label {
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            font-size: 13.5px;
+            font-weight: 700;
+            color: #0f172a;
+        }
+
+        .step-num-badge {
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            background: #4f46e5;
+            color: #ffffff;
+            font-size: 12px;
+            font-weight: 700;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            transition: background-color 0.2s ease, color 0.2s ease;
+        }
+
+        .step-num-badge.muted {
+            background: #e2e8f0;
+            color: #64748b;
+        }
+
+        .step-status-pill {
+            font-size: 11px;
+            font-weight: 600;
+            padding: 3px 9px;
+            border-radius: 999px;
+            background: #f1f5f9;
+            color: #64748b;
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+        }
+
+        .step-status-pill.ready {
+            background: #dcfce7;
+            color: #15803d;
+        }
+
+        .step-status-pill.active-pill {
+            background: #eef2ff;
+            color: #4f46e5;
+        }
+
+        #pdfCourseSelect {
+            height: 44px;
+            border-radius: 10px;
+            border: 1.5px solid #cbd5e1;
+            font-weight: 500;
+            background-color: #ffffff;
+        }
+
+        #pdfCourseSelect:focus {
+            border-color: #4f46e5;
+            box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.12);
+        }
+
+        .enhanced-drop-zone {
+            border: 2px dashed #c7d2fe;
+            border-radius: 14px;
+            padding: 32px 20px;
+            text-align: center;
+            cursor: pointer;
+            background: linear-gradient(180deg, #fafbff 0%, #f5f7ff 100%);
+            transition: all 0.2s ease;
+        }
+
+        .enhanced-drop-zone:hover,
+        .enhanced-drop-zone.dragover {
+            border-color: #4f46e5;
+            background: #eef2ff;
+            transform: translateY(-1px);
+        }
+
+        .disabled-section .enhanced-drop-zone {
+            border-color: #e2e8f0;
+            background: #f8fafc;
+        }
+
+        .drop-icon-circle {
+            width: 54px;
+            height: 54px;
+            margin: 0 auto 14px;
+            border-radius: 50%;
+            background: #e0e7ff;
+            color: #4f46e5;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 26px;
+            transition: transform 0.2s ease;
+        }
+
+        .disabled-section .drop-icon-circle {
+            background: #e2e8f0;
+            color: #94a3b8;
+        }
+
+        .enhanced-drop-zone:hover .drop-icon-circle {
+            transform: scale(1.06);
+        }
+
+        .drop-title-main {
+            font-size: 15px;
+            font-weight: 700;
+            color: #1e293b;
+            margin-bottom: 4px;
+        }
+
+        .drop-subtitle-main {
+            font-size: 13px;
+            color: #64748b;
+            margin-bottom: 16px;
+        }
+
+        .drop-browse-link {
+            color: #4f46e5;
+            font-weight: 600;
+            text-decoration: underline;
+            text-underline-offset: 2px;
+        }
+
+        .drop-capability-pills {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            flex-wrap: wrap;
+        }
+
+        .cap-pill {
+            font-size: 11px;
+            font-weight: 600;
+            padding: 3px 9px;
+            border-radius: 6px;
+            background: #ffffff;
+            color: #475569;
+            border: 1px solid #e2e8f0;
+        }
+
+        /* File Processing Card */
+        .file-preview-bar {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 10px 14px;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            margin-bottom: 14px;
+        }
+
+        .file-preview-bar i {
+            font-size: 22px;
+            color: #dc2626;
+            flex-shrink: 0;
+        }
+
+        .file-preview-meta {
+            min-width: 0;
+            flex: 1;
+        }
+
+        .file-preview-name {
+            font-size: 13px;
+            font-weight: 600;
+            color: #0f172a;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .file-preview-size {
+            font-size: 11.5px;
+            color: #64748b;
+        }
+
+        /* Inline Error Recovery Card */
+        .upload-error-card {
+            margin-top: 14px;
+            padding: 14px 16px;
+            background: #fef2f2;
+            border: 1px solid #fecaca;
+            border-left: 4px solid #dc2626;
+            border-radius: 10px;
+            display: none;
+        }
+
+        .upload-error-title {
+            font-size: 13.5px;
+            font-weight: 700;
+            color: #991b1b;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            margin-bottom: 4px;
+        }
+
+        .upload-error-msg {
+            font-size: 12.5px;
+            color: #7f1d1d;
+            line-height: 1.45;
+            margin-bottom: 10px;
+        }
+
+        .modal-mode-footer {
+            margin-top: 18px;
+            padding-top: 14px;
+            border-top: 1px solid #f1f5f9;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            font-size: 12.5px;
+            color: #64748b;
+        }
+
+        .mode-switch-link {
+            background: none;
+            border: none;
+            color: #4f46e5;
+            font-weight: 600;
+            font-size: 12.5px;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 0;
+        }
+
+        .mode-switch-link:hover {
+            text-decoration: underline;
+        }
+
+        @keyframes spin {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
+        }
+
+        .animate-spin {
+            display: inline-block;
+            animation: spin 1s linear infinite;
+        }
+    </style>
 </head>
 <body>
     <?php 
@@ -995,51 +1319,174 @@ try {
         </div>
     </div>
 
-    <!-- SMART PDF UPLOAD ADD ASSESSMENT MODAL -->
+    <!-- ENHANCED SMART PDF UPLOAD ADD ASSESSMENT MODAL -->
     <div class="modal" id="addAssignmentModal">
-        <div class="modal-header">
-            <h2 class="modal-title" id="addModalTitle">Smart PDF Upload</h2>
-            <button class="close-modal-btn" onclick="closeModal('addAssignmentModal')"><i class="ph ph-x"></i></button>
+        <div class="modal-header smart-modal-header">
+            <div class="smart-modal-title-group">
+                <div class="smart-modal-icon" id="addModalIcon">
+                    <i class="ph-fill ph-file-pdf"></i>
+                </div>
+                <div>
+                    <h2 class="modal-title" id="addModalTitle">Smart PDF Upload</h2>
+                    <p class="smart-modal-subtitle" id="addModalSubtitle">Auto-extract title, deadline & subtasks from your brief</p>
+                </div>
+            </div>
+            <button class="close-modal-btn" onclick="closeModal('addAssignmentModal')" aria-label="Close"><i class="ph ph-x"></i></button>
         </div>
         <div class="modal-body">
+            <!-- VIEW 1: SMART PDF UPLOAD -->
             <div id="addStepSmartPdf" class="add-step-view">
-                <div class="upload-card">
+                <?php if (empty($courses)): ?>
+                    <div class="upload-error-card" style="display:block; margin-top:0; margin-bottom:16px;">
+                        <div class="upload-error-title"><i class="ph-fill ph-warning-circle"></i> No Active Courses Available</div>
+                        <div class="upload-error-msg" style="margin-bottom:0;">
+                            You need at least one course in your active semester before uploading an assignment. 
+                            <a href="academic_structure.php" style="color:#991b1b; font-weight:700; text-decoration:underline;">Go to Academic Structure →</a>
+                        </div>
+                    </div>
+                <?php endif; ?>
+
+                <!-- STEP 1: COURSE SELECTION -->
+                <div class="smart-step-block">
+                    <div class="smart-step-header">
+                        <label for="pdfCourseSelect" class="smart-step-label">
+                            <span class="step-num-badge" id="step1Badge">1</span>
+                            Select Target Course
+                        </label>
+                        <span class="step-status-pill" id="step1StatusPill">Required</span>
+                    </div>
+                    <select id="pdfCourseSelect" class="form-control" onchange="togglePdfUpload()" required>
+                        <option value="">Choose a course from your active semester...</option>
+                        <?php foreach ($courses as $course): ?>
+                            <option value="<?= $course['courseID'] ?>"><?= htmlspecialchars($course['courseCode']) ?> — <?= htmlspecialchars($course['courseName']) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+
+                <!-- STEP 2: DRAG & DROP PDF -->
+                <div class="smart-step-block disabled-section" id="pdfUploadSection" style="margin-bottom:0;">
+                    <div class="smart-step-header">
+                        <label class="smart-step-label">
+                            <span class="step-num-badge muted" id="step2Badge">2</span>
+                            Upload Assessment Brief (PDF)
+                        </label>
+                        <span class="step-status-pill" id="step2StatusPill">
+                            <i class="ph-fill ph-lock-simple"></i> Locked
+                        </span>
+                    </div>
+
+                    <div class="drop-zone enhanced-drop-zone" id="dropZone">
+                        <div class="drop-icon-circle">
+                            <i class="ph-duotone ph-cloud-arrow-up"></i>
+                        </div>
+                        <div class="drop-title-main">Drop your assessment PDF here</div>
+                        <div class="drop-subtitle-main">
+                            or <span class="drop-browse-link">browse files</span> from your computer
+                        </div>
+                        <div class="drop-capability-pills">
+                            <span class="cap-pill">Assignment</span>
+                            <span class="cap-pill">Project</span>
+                            <span class="cap-pill">Lab</span>
+                            <span class="cap-pill">PDF • Max 10MB</span>
+                        </div>
+                        <input type="file" id="pdfFile" accept=".pdf" class="hidden-input">
+                    </div>
+
+                    <!-- PROCESSING PROGRESS -->
+                    <div class="upload-progress-container" id="uploadProgress" style="display:none;">
+                        <div class="file-preview-bar">
+                            <i class="ph-fill ph-file-pdf"></i>
+                            <div class="file-preview-meta">
+                                <div class="file-preview-name" id="selectedFileName">document.pdf</div>
+                                <div class="file-preview-size" id="selectedFileSize">0 KB</div>
+                            </div>
+                        </div>
+
+                        <div class="upload-status-text">
+                            <span id="progressStatusText">Uploading...</span>
+                            <span id="progressPercentText">0%</span>
+                        </div>
+                        <div class="upload-progress-bar">
+                            <div class="upload-progress-fill" id="progressBar"></div>
+                        </div>
+                        
+                        <div class="upload-steps-list">
+                            <div class="step-item" id="stepUploadItem"><i class="ph ph-circle"></i> Uploading PDF document...</div>
+                            <div class="step-item" id="stepExtractItem"><i class="ph ph-circle"></i> Extracting title, deadline & subtasks...</div>
+                            <div class="step-item" id="stepScheduleItem"><i class="ph ph-circle"></i> Generating study schedule...</div>
+                            <div class="step-item" id="stepSaveItem"><i class="ph ph-circle"></i> Saving assessment...</div>
+                        </div>
+                    </div>
+
+                    <!-- INLINE ERROR RECOVERY -->
+                    <div class="upload-error-card" id="uploadErrorBox">
+                        <div class="upload-error-title">
+                            <i class="ph-fill ph-warning-circle"></i> Upload Could Not Be Completed
+                        </div>
+                        <div class="upload-error-msg" id="uploadErrorMsg">An error occurred while processing the PDF.</div>
+                        <button type="button" class="btn btn-outline btn-sm" onclick="resetSmartUploadState()" style="background:#ffffff; border-color:#fca5a5; color:#991b1b;">
+                            <i class="ph-bold ph-arrow-counter-clockwise"></i> Try Another PDF
+                        </button>
+                    </div>
+                </div>
+
+                <div class="modal-mode-footer">
+                    <span>No PDF brief available?</span>
+                    <button type="button" class="mode-switch-link" onclick="switchAddModalMode('manual')">
+                        Enter details manually <i class="ph-bold ph-arrow-right"></i>
+                    </button>
+                </div>
+            </div>
+
+            <!-- VIEW 2: MANUAL ENTRY FALLBACK -->
+            <div id="addStepManual" class="add-step-view" style="display:none;">
+                <form id="manualAssignmentForm" onsubmit="handleManualAssignment(event)">
                     <div class="form-group">
-                        <label style="color:#2563eb;"><strong>1. Select Target Course</strong></label>
-                        <select id="pdfCourseSelect" class="form-control" onchange="togglePdfUpload()" required>
-                            <option value="">Select a course to enable upload...</option>
+                        <label>Target Course</label>
+                        <select id="manualCourseSelect" class="form-control" required>
+                            <option value="">Select a course...</option>
                             <?php foreach ($courses as $course): ?>
-                                <option value="<?= $course['courseID'] ?>"><?= htmlspecialchars($course['courseCode']) ?> - <?= htmlspecialchars($course['courseName']) ?></option>
+                                <option value="<?= $course['courseID'] ?>"><?= htmlspecialchars($course['courseCode']) ?> — <?= htmlspecialchars($course['courseName']) ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>
-                    
-                    <div class="form-group disabled-section" id="pdfUploadSection" style="margin-bottom:0;">
-                        <label><strong>2. Drag & Drop Assessment PDF</strong></label>
-                        <div class="drop-zone" id="dropZone">
-                            <i class="ph ph-cloud-arrow-up drop-zone-icon"></i>
-                            <div class="drop-zone-text">Drag and drop your PDF here</div>
-                            <div class="drop-zone-subtext">Supports Assignment, Project, and Lab (Max 10MB)</div>
-                            <input type="file" id="pdfFile" accept=".pdf" class="hidden-input">
+                    <div class="form-row" style="display:flex; gap:12px;">
+                        <div class="form-group" style="flex:1;">
+                            <label>Assessment Type</label>
+                            <select id="manualAssignmentType" class="form-control" required>
+                                <option value="Assignment">Assignment</option>
+                                <option value="Project">Project</option>
+                                <option value="Lab">Lab</option>
+                            </select>
                         </div>
-
-                        <div class="upload-progress-container" id="uploadProgress" style="display:none;">
-                            <div class="upload-status-text">
-                                <span id="progressStatusText">Uploading...</span>
-                                <span id="progressPercentText">0%</span>
-                            </div>
-                            <div class="upload-progress-bar">
-                                <div class="upload-progress-fill" id="progressBar"></div>
-                            </div>
-                            
-                            <div class="upload-steps-list">
-                                <div class="step-item" id="stepUploadItem"><i class="ph ph-circle"></i> Uploading...</div>
-                                <div class="step-item" id="stepExtractItem"><i class="ph ph-circle"></i> Extracting Information...</div>
-                                <div class="step-item" id="stepScheduleItem"><i class="ph ph-circle"></i> Generating Schedule...</div>
-                                <div class="step-item" id="stepSaveItem"><i class="ph ph-circle"></i> Saving...</div>
-                            </div>
+                        <div class="form-group" style="flex:1;">
+                            <label>Due Date</label>
+                            <input id="manualDueDate" type="date" min="<?= date('Y-m-d') ?>" class="form-control" required>
                         </div>
                     </div>
+                    <div class="form-row" style="display:flex; gap:12px;">
+                        <div class="form-group" style="flex:2;">
+                            <label>Assessment Title</label>
+                            <input id="manualAssignmentTitle" type="text" class="form-control" placeholder="e.g., Assignment 2: Database Normalization" required>
+                        </div>
+                        <div class="form-group" style="flex:1;">
+                            <label>Due Time</label>
+                            <input id="manualDueTime" type="time" class="form-control" value="23:59" required>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label>Subtasks (Optional — one per line)</label>
+                        <textarea id="manualSubTasks" class="form-control" rows="4" placeholder="Read requirements&#10;Design ER diagram&#10;Write SQL queries & test"></textarea>
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-block" id="manualAssignmentBtn">
+                        <i class="ph-bold ph-plus"></i> Create Assessment
+                    </button>
+                </form>
+
+                <div class="modal-mode-footer">
+                    <button type="button" class="mode-switch-link" onclick="switchAddModalMode('pdf')">
+                        <i class="ph-bold ph-arrow-left"></i> Back to Smart PDF Upload
+                    </button>
                 </div>
             </div>
         </div>
@@ -1089,30 +1536,30 @@ try {
         const existingAssignments = <?php echo json_encode($assignments); ?>;
 
         // --- SUBTASK EXPANSION TOGGLE ---
-function toggleSubtasksVisibility(assignmentID, btn) {
-    const list = document.getElementById(`subtask-list-${assignmentID}`);
-    if (!list) return;
+        function toggleSubtasksVisibility(assignmentID, btn) {
+            const list = document.getElementById(`subtask-list-${assignmentID}`);
+            if (!list) return;
 
-    const extraSubtasks = list.querySelectorAll('.extra-subtask');
-    const isExpanded = btn.getAttribute('data-expanded') === 'true';
+            const extraSubtasks = list.querySelectorAll('.extra-subtask');
+            const isExpanded = btn.getAttribute('data-expanded') === 'true';
 
-    extraSubtasks.forEach(task => {
-        // Keep the active Next Step visible even when collapsing extra steps
-        if (isExpanded && task.classList.contains('next-action-task')) {
-            task.style.display = 'flex';
-        } else {
-            task.style.display = isExpanded ? 'none' : 'flex';
+            extraSubtasks.forEach(task => {
+                // Keep the active Next Step visible even when collapsing extra steps
+                if (isExpanded && task.classList.contains('next-action-task')) {
+                    task.style.display = 'flex';
+                } else {
+                    task.style.display = isExpanded ? 'none' : 'flex';
+                }
+            });
+
+            if (isExpanded) {
+                btn.setAttribute('data-expanded', 'false');
+                btn.innerHTML = `Show ${extraSubtasks.length} More Steps <i class="ph ph-caret-down"></i>`;
+            } else {
+                btn.setAttribute('data-expanded', 'true');
+                btn.innerHTML = 'Show Less <i class="ph ph-caret-up"></i>';
+            }
         }
-    });
-
-    if (isExpanded) {
-        btn.setAttribute('data-expanded', 'false');
-        btn.innerHTML = `Show ${extraSubtasks.length} More Steps <i class="ph ph-caret-down"></i>`;
-    } else {
-        btn.setAttribute('data-expanded', 'true');
-        btn.innerHTML = 'Show Less <i class="ph ph-caret-up"></i>';
-    }
-}
 
         // --- MOVE "NEXT STEP" HIGHLIGHT TO FIRST UNCHECKED SUBTASK ---
         function updateNextStepHighlight(assignmentID) {
@@ -1472,13 +1919,48 @@ function toggleSubtasksVisibility(assignmentID, btn) {
         }
 
         // --- UTILITIES & MODAL LOGIC ---
-        function openAddAssessmentModal() {
-            document.getElementById('pdfCourseSelect').value = '';
-            togglePdfUpload();
+        function switchAddModalMode(mode) {
+            const pdfView = document.getElementById('addStepSmartPdf');
+            const manualView = document.getElementById('addStepManual');
+            const titleEl = document.getElementById('addModalTitle');
+            const subEl = document.getElementById('addModalSubtitle');
+            const iconEl = document.getElementById('addModalIcon');
+
+            if (mode === 'manual') {
+                pdfView.style.display = 'none';
+                manualView.style.display = 'block';
+                titleEl.textContent = 'Add Assessment Manually';
+                subEl.textContent = 'Enter course, deadline, and optional breakdown steps';
+                iconEl.innerHTML = '<i class="ph-fill ph-note-pencil"></i>';
+                // Sync pre-selected course if chosen
+                const selectedCourse = document.getElementById('pdfCourseSelect').value;
+                if (selectedCourse) {
+                    document.getElementById('manualCourseSelect').value = selectedCourse;
+                }
+            } else {
+                manualView.style.display = 'none';
+                pdfView.style.display = 'block';
+                titleEl.textContent = 'Smart PDF Upload';
+                subEl.textContent = 'Auto-extract title, deadline & subtasks from your brief';
+                iconEl.innerHTML = '<i class="ph-fill ph-file-pdf"></i>';
+            }
+        }
+
+        function resetSmartUploadState() {
             dropZone.style.display = 'block';
             uploadProgress.style.display = 'none';
+            document.getElementById('uploadErrorBox').style.display = 'none';
             fileInput.value = '';
             ['stepUploadItem', 'stepExtractItem', 'stepScheduleItem', 'stepSaveItem'].forEach(id => updateStepStatus(id, 'reset'));
+        }
+
+        function openAddAssessmentModal() {
+            switchAddModalMode('pdf');
+            document.getElementById('pdfCourseSelect').value = '';
+            const manualForm = document.getElementById('manualAssignmentForm');
+            if (manualForm) manualForm.reset();
+            togglePdfUpload();
+            resetSmartUploadState();
             openModal('addAssignmentModal');
         }
 
@@ -1526,11 +2008,31 @@ function toggleSubtasksVisibility(assignmentID, btn) {
         function togglePdfUpload() {
             const courseSelect = document.getElementById('pdfCourseSelect').value;
             const uploadSection = document.getElementById('pdfUploadSection');
+            const step1Pill = document.getElementById('step1StatusPill');
+            const step2Badge = document.getElementById('step2Badge');
+            const step2Pill = document.getElementById('step2StatusPill');
+
             if (courseSelect) {
                 uploadSection.classList.remove('disabled-section');
+                step1Pill.className = 'step-status-pill ready';
+                step1Pill.innerHTML = '<i class="ph-bold ph-check"></i> Selected';
+                step2Badge.classList.remove('muted');
+                step2Pill.className = 'step-status-pill active-pill';
+                step2Pill.innerHTML = '<i class="ph-fill ph-lock-simple-open"></i> Ready';
             } else {
                 uploadSection.classList.add('disabled-section');
+                step1Pill.className = 'step-status-pill';
+                step1Pill.textContent = 'Required';
+                step2Badge.classList.add('muted');
+                step2Pill.className = 'step-status-pill';
+                step2Pill.innerHTML = '<i class="ph-fill ph-lock-simple"></i> Locked';
             }
+        }
+
+        function formatBytes(bytes) {
+            if (bytes < 1024) return bytes + ' B';
+            if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+            return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
         }
 
         // --- SMART PDF AUTO-EXTRACTION & CREATION WORKFLOW ---
@@ -1564,6 +2066,9 @@ function toggleSubtasksVisibility(assignmentID, btn) {
             } else if (status === 'done') {
                 item.className = 'step-item done';
                 icon.className = 'ph-fill ph-check-circle';
+            } else if (status === 'error') {
+                item.className = 'step-item error';
+                icon.className = 'ph-fill ph-x-circle';
             } else {
                 item.className = 'step-item';
                 icon.className = 'ph ph-circle';
@@ -1572,48 +2077,70 @@ function toggleSubtasksVisibility(assignmentID, btn) {
 
         async function processSelectedFile(file) {
             const lockedCourseID = document.getElementById('pdfCourseSelect').value;
+            const errorBox = document.getElementById('uploadErrorBox');
+            const errorMsg = document.getElementById('uploadErrorMsg');
+            errorBox.style.display = 'none';
+
             if (!lockedCourseID) { showNotification('Please select a course first.', 'error'); fileInput.value = ''; return; }
-            if (file.type !== 'application/pdf') { showNotification('Only PDF files are allowed.', 'error'); fileInput.value = ''; return; }
-            if (file.size > 10 * 1024 * 1024) { showNotification('File exceeds 10MB limit.', 'error'); fileInput.value = ''; return; }
+            if (file.type !== 'application/pdf') {
+                errorMsg.textContent = 'Invalid file format. Only PDF (.pdf) assessment briefs are supported.';
+                errorBox.style.display = 'block';
+                fileInput.value = '';
+                return;
+            }
+            if (file.size > 10 * 1024 * 1024) {
+                errorMsg.textContent = 'File exceeds the 10MB maximum upload limit. Please compress the PDF and try again.';
+                errorBox.style.display = 'block';
+                fileInput.value = '';
+                return;
+            }
+
+            document.getElementById('selectedFileName').textContent = file.name;
+            document.getElementById('selectedFileSize').textContent = formatBytes(file.size);
 
             dropZone.style.display = 'none';
             uploadProgress.style.display = 'block';
 
             updateStepStatus('stepUploadItem', 'active');
-            progressStatusText.textContent = 'Uploading...';
+            progressStatusText.textContent = 'Uploading PDF...';
             progressBar.style.width = '25%';
             progressPercentText.textContent = '25%';
 
             const formData = new FormData();
             formData.append('pdf', file); 
 
+            let currentStage = 'stepUploadItem';
+
             try {
                 const response = await fetch('upload_assignment_pdf.php', { method: 'POST', body: formData });
                 const data = await response.json();
                 
                 if (!data.success) {
-                    throw new Error(data.error || 'Extraction failed');
+                    throw new Error(data.error || 'PDF upload and extraction failed.');
                 }
 
                 updateStepStatus('stepUploadItem', 'done');
+                currentStage = 'stepExtractItem';
                 updateStepStatus('stepExtractItem', 'active');
                 progressStatusText.textContent = 'Extracting Information...';
                 progressBar.style.width = '50%';
                 progressPercentText.textContent = '50%';
 
-                await new Promise(r => setTimeout(r, 600));
+                await new Promise(r => setTimeout(r, 450));
 
                 updateStepStatus('stepExtractItem', 'done');
+                currentStage = 'stepScheduleItem';
                 updateStepStatus('stepScheduleItem', 'active');
                 progressStatusText.textContent = 'Generating Schedule...';
                 progressBar.style.width = '75%';
                 progressPercentText.textContent = '75%';
 
-                await new Promise(r => setTimeout(r, 600));
+                await new Promise(r => setTimeout(r, 450));
 
                 updateStepStatus('stepScheduleItem', 'done');
+                currentStage = 'stepSaveItem';
                 updateStepStatus('stepSaveItem', 'active');
-                progressStatusText.textContent = 'Saving...';
+                progressStatusText.textContent = 'Saving Assessment...';
                 progressBar.style.width = '90%';
                 progressPercentText.textContent = '90%';
 
@@ -1622,7 +2149,8 @@ function toggleSubtasksVisibility(assignmentID, btn) {
                 const dueDate = extracted.due_date || new Date().toISOString().split('T')[0];
                 const dueTime = extracted.due_time || '';
                 const type = extracted.assessment_type || 'Assignment';
-                const subtasks = Array.isArray(extracted.subtasks) ? extracted.subtasks : [];
+                const rawSubtasks = extracted.subtasks || extracted.sub_tasks || extracted.steps || data.subtasks || [];
+                const subtasks = (Array.isArray(rawSubtasks) || typeof rawSubtasks === 'string') ? rawSubtasks : [];
 
                 const saveRes = await fetch('assignments.php', {
                     method: 'POST',
@@ -1642,28 +2170,69 @@ function toggleSubtasksVisibility(assignmentID, btn) {
 
                 const saveData = await saveRes.json();
                 if (!saveData.success) {
-                    throw new Error(saveData.error || 'Failed to save assessment to database');
+                    throw new Error(saveData.error || 'Failed to save assessment to database.');
                 }
 
                 updateStepStatus('stepSaveItem', 'done');
                 progressBar.style.width = '100%';
                 progressPercentText.textContent = '100%';
-                progressStatusText.textContent = 'Assessment successfully created.';
+                progressStatusText.textContent = 'Assessment successfully created!';
 
                 setTimeout(() => {
                     showNotification('Assessment successfully created.', 'success');
                     closeModal('addAssignmentModal');
                     location.reload();
-                }, 1000);
+                }, 900);
 
             } catch (err) {
-                console.error(err); 
+                console.error(err);
+                updateStepStatus(currentStage, 'error');
+                progressStatusText.textContent = 'Process halted';
+                errorMsg.textContent = err.message || 'Error processing PDF.';
+                errorBox.style.display = 'block';
                 showNotification(err.message || 'Error processing PDF', 'error');
-                dropZone.style.display = 'block';
-                uploadProgress.style.display = 'none';
-                fileInput.value = '';
-                
-                ['stepUploadItem', 'stepExtractItem', 'stepScheduleItem', 'stepSaveItem'].forEach(id => updateStepStatus(id, 'reset'));
+            }
+        }
+
+        // --- MANUAL ASSESSMENT CREATION ---
+        async function handleManualAssignment(e) {
+            e.preventDefault();
+            const btn = document.getElementById('manualAssignmentBtn');
+            const courseID = parseInt(document.getElementById('manualCourseSelect').value);
+            const assignmentType = document.getElementById('manualAssignmentType').value;
+            const assignmentTitle = document.getElementById('manualAssignmentTitle').value.trim();
+            const dueDate = document.getElementById('manualDueDate').value;
+            const dueTime = document.getElementById('manualDueTime').value;
+            const subTasks = document.getElementById('manualSubTasks').value;
+
+            btn.disabled = true;
+            btn.innerHTML = '<i class="ph ph-circle-notch animate-spin"></i> Creating...';
+
+            try {
+                const res = await fetch('assignments.php', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        action: 'addAssignment',
+                        assignmentTitle,
+                        courseID,
+                        dueDate,
+                        dueTime,
+                        taskStatus: 'Not Started',
+                        assignmentType,
+                        subTasks
+                    })
+                });
+                const data = await res.json();
+                if (!data.success) throw new Error(data.error || 'Failed to create assessment.');
+
+                showNotification('Assessment created successfully.', 'success');
+                closeModal('addAssignmentModal');
+                setTimeout(() => location.reload(), 900);
+            } catch (err) {
+                showNotification(err.message || 'Failed to create assessment.', 'error');
+                btn.disabled = false;
+                btn.innerHTML = '<i class="ph-bold ph-plus"></i> Create Assessment';
             }
         }
 
