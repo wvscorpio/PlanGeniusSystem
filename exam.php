@@ -443,7 +443,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
                         // Prevent individual sync errors from failing transaction
                     }
                 }*/
-                    
+
                 if ($newExamID) {
                     $conn->exec('SAVEPOINT sync_exam_sp');
                     try {
@@ -456,12 +456,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
                         $conn->exec('ROLLBACK TO SAVEPOINT sync_exam_sp');
                         $conn->exec('RELEASE SAVEPOINT sync_exam_sp');
                         error_log('Exam sync error: ' . $e->getMessage());
+                        // Temporarily include this in your JSON response to see why it failed:
+                        $syncWarning = $e->getMessage();
                     }
                 }
             }
 
             $conn->commit();
-            echo json_encode(['success' => true]);
+            echo json_encode(['success' => true, 'syncWarning' => $syncWarning ?? null]);
             exit;
         } catch (Throwable $e) {
             if ($conn->inTransaction()) {
@@ -1019,6 +1021,10 @@ try {
         $taskCount = (int)$chkTask->fetchColumn();
         $chkTask->closeCursor();
 
+        /*if ($sessionCount > 0 && ($taskCount === 0 || $taskCount !== $sessionCount)) {
+            generateStudyTasksForExam($conn, $exID, $studentID, $e['examTitle'] ?? '', true);
+        }*/
+            // Currently in exam.php:
         if ($sessionCount > 0 && ($taskCount === 0 || $taskCount !== $sessionCount)) {
             generateStudyTasksForExam($conn, $exID, $studentID, $e['examTitle'] ?? '', true);
         }
@@ -2172,6 +2178,39 @@ try {
             alertBox.style.display = 'none';
             resultsContainer.style.display = 'block';
             return true;
+        }
+
+        function updateNextSessionHighlight(examID) {
+            const list = document.getElementById(`session-list-${examID}`);
+            if (!list) return;
+
+            const items = Array.from(list.querySelectorAll('.subtask-item'));
+            let foundNext = false;
+
+            items.forEach((item, index) => {
+                const cb = item.querySelector('input[type="checkbox"]');
+                const existingTag = item.querySelector('.session-tag');
+                if (existingTag) existingTag.remove();
+                item.classList.remove('next-session-item');
+
+                if (cb && !cb.checked && !foundNext) {
+                    foundNext = true;
+                    item.classList.add('next-session-item');
+                    item.style.display = 'flex';
+
+                    const tag = document.createElement('span');
+                    tag.className = 'session-tag';
+                    tag.innerText = 'Next Session';
+                    item.appendChild(tag);
+                } else if (item.classList.contains('extra-subtask')) {
+                    const container = item.closest('.subtasks-container');
+                    const toggleBtn = container ? container.querySelector('.toggle-subtasks-btn') : null;
+                    const isExpanded = toggleBtn && toggleBtn.getAttribute('data-expanded') === 'true';
+                    if (!isExpanded && index >= 3) {
+                        item.style.display = 'none';
+                    }
+                }
+            });
         }
 
         async function saveFinalExaminationBatch() {
