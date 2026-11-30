@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+set_time_limit(120);
 
 require_once __DIR__ . '/dbConn.php';
 require_once __DIR__ . '/email/EmailService.php';
@@ -20,6 +21,7 @@ final class NotificationChecker
     private DateTimeZone $timezone;
     private DateTimeImmutable $now;
     private array $settingsCache = [];
+    private ?EmailService $emailService = null;
 
     public function __construct(private PDO $conn)
     {
@@ -65,6 +67,9 @@ final class NotificationChecker
         // 1. Handle Overdue Items
         if ($daysRemaining < 0) {
             if (!$this->emailEnabled((int)$item['studentID'], 'overdueReminders')) return;
+            $overdueDays = abs($daysRemaining);
+            $item['timeLeft'] = 'Overdue by ' . $overdueDays . ' day' . ($overdueDays === 1 ? '' : 's');
+            $item['time'] = $item['time'] ?: 'TBA';
             $courseTag = !empty($item['courseCode']) ? '[' . $item['courseCode'] . '] ' : '';
             $subject = 'PlanGenius Alert: ' . $courseTag . $item['title'] . ' is OVERDUE!';
             $this->deliver($item, $category . '_overdue', $subject, $results);
@@ -73,6 +78,8 @@ final class NotificationChecker
 
         // 2. Handle Due Today Items
         if ($daysRemaining === 0) {
+            $item['timeLeft'] = 'Today';
+            $item['time'] = $item['time'] ?: 'TBA';
             $courseTag = !empty($item['courseCode']) ? '[' . $item['courseCode'] . '] ' : '';
             $subject = 'PlanGenius Reminder: ' . $courseTag . $item['title'] . ' is due TODAY!';
             $this->deliver($item, $category . '_due_today', $subject, $results);
@@ -141,14 +148,14 @@ final class NotificationChecker
             return;
         }
 
-        $service = new EmailService();
-        $sent = $service->sendReminder(
+        $this->emailService ??= new EmailService();
+        $sent = $this->emailService->sendReminder(
             (string)$item['email'],
             trim((string)$item['firstName'] . ' ' . (string)$item['lastName']),
             $subject,
             (string)$item['type'],
             $item,
-            (string)$item['timeLeft']
+            (string)($item['timeLeft'] ?? '')
         );
 
         if (!$sent) {
