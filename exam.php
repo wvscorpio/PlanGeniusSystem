@@ -75,7 +75,7 @@ function calculatePriority($targetDate) {
 }
 
 //UNCOMMENT NANTI: ORIGINAL FUNCTION. JANGAN DELETE
-/*function calculateExamStatus($examDate, $currentStatus = 'Not Started') {
+function calculateExamStatus($examDate, $currentStatus = 'Not Started') {
     if ($currentStatus === 'Completed') return 'Completed';
     $today = new DateTime('today');
     $exam = new DateTime($examDate);
@@ -87,10 +87,10 @@ function calculatePriority($targetDate) {
     } else {
         return 'Not Started';
     }
-}*/
+}
 
 //DEMO: test function
-function calculateExamStatus($examDate, $currentStatus = 'Not Started') {
+/*function calculateExamStatus($examDate, $currentStatus = 'Not Started') {
     if ($currentStatus === 'Completed') return 'Completed';
     $today = new DateTime('today');
     $exam = new DateTime($examDate);
@@ -104,7 +104,7 @@ function calculateExamStatus($examDate, $currentStatus = 'Not Started') {
     } else {
         return 'Not Started';
     }
-}
+}*/
 
 // Helper function to map UI exam types to DB check constraint values ('Test', 'Quiz', 'Final')
 function normalizeExamType($type) {
@@ -284,10 +284,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
                 $normalizedDate = str_replace('/', '-', $rawExamDate);
                 $ts = strtotime($normalizedDate);
                 //UNCOMMENT NANTI: ORIGINAL FUNCTION. JANGAN DELETE
-                /*if ($ts !== false && date('Y-m-d', $ts) < $todayStr) {
+                if ($ts !== false && date('Y-m-d', $ts) < $todayStr) {
                     echo json_encode(['success' => false, 'error' => 'The exam date has already passed.']);
                     exit;
-                }*/
+                }
             }
         }
 
@@ -331,6 +331,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
                 // Always use the section from Academic Structure if available
                 if (!empty(trim($cData['section'] ?? ''))) {
                     $section = trim($cData['section']);
+                }
+
+                // Prevent duplicate Final Examination for the same course
+                $existingFinalCheck = $conn->prepare('
+                    SELECT e."examDate" FROM "Exam" e
+                    JOIN "Course" c ON e."courseID" = c."courseID"
+                    JOIN "SemesterPlan" s ON c."semesterID" = s."semesterID"
+                    WHERE s."studentID" = :studentID
+                      AND e."courseID" = :courseID
+                      AND e."examType" = \'Final\'
+                    LIMIT 1
+                ');
+                $existingFinalCheck->execute([
+                    ':studentID' => $studentID,
+                    ':courseID'  => $courseID
+                ]);
+                if ($existingFinalRow = $existingFinalCheck->fetch(PDO::FETCH_ASSOC)) {
+                    if ($conn->inTransaction()) {
+                        $conn->rollBack();
+                    }
+                    $existingDateFormatted = date('d M Y', strtotime($existingFinalRow['examDate']));
+                    echo json_encode([
+                        'success' => false,
+                        'error'   => "Duplicate detected: A Final Examination for {$cData['courseCode']} already exists (scheduled on {$existingDateFormatted}). Delete the existing record first before uploading a new one."
+                    ]);
+                    exit;
                 }
 
                 // Time Conflict and 30-Minute Buffer Validation against existing exams
@@ -473,6 +499,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
             $courseData = $courseCheck->fetch(PDO::FETCH_ASSOC);
             if (!$courseData) {
                 echo json_encode(['success' => false, 'error' => 'Course not found or unauthorized']);
+                exit;
+            }
+
+            // Prevent duplicate assessment with same course, type, and title
+            $existingAssessmentCheck = $conn->prepare('
+                SELECT 1 FROM "Exam" e
+                JOIN "Course" c ON e."courseID" = c."courseID"
+                JOIN "SemesterPlan" s ON c."semesterID" = s."semesterID"
+                WHERE s."studentID" = :studentID
+                  AND e."courseID" = :courseID
+                  AND e."examType" = :examType
+                  AND LOWER(TRIM(COALESCE(e."examTitle", \'\'))) = LOWER(TRIM(:examTitle))
+                LIMIT 1
+            ');
+            $existingAssessmentCheck->execute([
+                ':studentID' => $studentID,
+                ':courseID'  => $courseID,
+                ':examType'  => $dbExamType,
+                ':examTitle' => $title
+            ]);
+            if ($existingAssessmentCheck->fetch()) {
+                echo json_encode([
+                    'success' => false,
+                    'error'   => "Duplicate detected: {$courseData['courseCode']} already has this {$dbExamType} assessment."
+                ]);
                 exit;
             }
 
@@ -1043,7 +1094,7 @@ try {
         $examDateObj = new DateTime($e['examDate']);
         
         //UNCOMMENT NANTI: JANGAN DELETE ORIGINAL FUNCTION
-        /*if ($e['examStatus'] !== 'Completed') {
+        if ($e['examStatus'] !== 'Completed') {
             if ($totalTasks > 0 && $completedTasks === $totalTasks) {
                 $e['examStatus'] = 'Completed';
             } elseif ($examDateObj < $today) {
@@ -1053,10 +1104,10 @@ try {
             } else {
                 $e['examStatus'] = ($completedTasks > 0) ? 'Ongoing' : 'Not Started';
             }
-        }*/
+        }
         
         //DEMO TEST
-        if ($e['examStatus'] !== 'Completed') {
+        /*if ($e['examStatus'] !== 'Completed') {
             if ($totalTasks > 0 && $completedTasks === $totalTasks) {
                 $e['examStatus'] = 'Completed';
              
@@ -1066,7 +1117,7 @@ try {
             } else {
                 $e['examStatus'] = ($completedTasks > 0) ? 'Ongoing' : 'Not Started';
             }
-        }
+        }*/
 
         // Dynamically compute current priority level based on today's date
         $e['priorityLevel'] = calculatePriority($e['examDate']);
@@ -1616,7 +1667,8 @@ try {
                 <div id="extractedResultsContainer" style="display: none; margin-top: 20px;">
                     <h4 style="font-size: 14px; font-weight: 700; color: #1e293b; margin-bottom: 12px;">Extracted Examination Schedules</h4>
                     <div id="extractedExamCardsList"></div>
-                    <button type="button" class="btn btn-primary btn-block" style="margin-top: 15px;" onclick="saveFinalExaminationBatch()">Save Final Examination</button>
+                    <!--button type="button" class="btn btn-primary btn-block" style="margin-top: 15px;" onclick="saveFinalExaminationBatch()">Save Final Examination</button-->
+                    <button type="button" id="saveFinalExamBatchBtn" class="btn btn-primary btn-block" style="margin-top: 15px;" onclick="saveFinalExaminationBatch()">Save Final Examination</button>
                 </div>
             </div>
 
@@ -2108,6 +2160,9 @@ try {
         }
 
         async function saveFinalExaminationBatch() {
+            const saveBtn = document.getElementById('saveFinalExamBatchBtn');
+            if (saveBtn && saveBtn.disabled) return;
+
             const cards = document.querySelectorAll('.extracted-exam-card');
             const examsToSave = [];
             let hasPastDate = false;
@@ -2143,10 +2198,15 @@ try {
             });
 
             //UNCOMMENT NANTI: ORIGINAL FUNCTION. JANGAN DELETE THE BELOW IF YOU WANT TO PREVENT SAVING EXAMS WITH PAST DATES
-            /*if (hasPastDate) {
+            if (hasPastDate) {
                 showNotification('The exam date has already passed.', 'error');
                 return;
-            }*/
+            }
+
+            if (saveBtn) {
+                saveBtn.disabled = true;
+                saveBtn.innerText = 'Saving...';
+            }
 
             try {
                 const response = await fetch('exam.php', {
@@ -2170,11 +2230,18 @@ try {
 
             } catch (err) {
                 showNotification(err.message || 'Error saving examinations', 'error');
+                if (saveBtn) {
+                    saveBtn.disabled = false;
+                    saveBtn.innerText = 'Save Final Examination';
+                }
             }
         }
 
         async function handleSaveSingleAssessment(e) {
             e.preventDefault();
+            const saveBtn = document.getElementById('saveAssessmentBtn');
+            if (saveBtn && saveBtn.disabled) return;
+
             const examID = parseInt(document.getElementById('editExamID').value || '0');
             const category = document.getElementById('singleCategory').value;
             const courseID = document.getElementById('singleCourseID').value;
@@ -2202,6 +2269,11 @@ try {
                 payload.examID = examID;
             }
 
+            if (saveBtn) {
+                saveBtn.disabled = true;
+                saveBtn.innerText = 'Saving...';
+            }
+
             try {
                 const response = await fetch('exam.php', {
                     method: 'POST',
@@ -2217,44 +2289,11 @@ try {
                 setTimeout(() => location.reload(), 1200);
             } catch (err) {
                 showNotification(err.message || 'Error saving assessment', 'error');
+                if (saveBtn) {
+                    saveBtn.disabled = false;
+                    saveBtn.innerText = 'Save Assessment';
+                }
             }
-        }
-
-        // Move "NEXT SESSION" highlight & badge to the first unchecked session
-        function updateNextSessionHighlight(examID) {
-            const list = document.getElementById(`session-list-${examID}`);
-            if (!list) return;
-
-            const exam = existingExams.find(e => e.examID == examID);
-            const isCompleted = exam && exam.examStatus === 'Completed';
-
-            const items = list.querySelectorAll('.subtask-item');
-            let foundNext = false;
-
-            items.forEach((item) => {
-                const checkbox = item.querySelector('input[type="checkbox"]');
-                const existingTag = item.querySelector('.session-tag');
-
-                item.classList.remove('next-session-item');
-                if (existingTag) {
-                    existingTag.remove();
-                }
-
-                if (!isCompleted && !foundNext && checkbox && !checkbox.checked) {
-                    foundNext = true;
-                    item.classList.add('next-session-item');
-
-                    // Keep the new Next Session visible even if extra sessions are collapsed
-                    if (item.style.display === 'none') {
-                        item.style.display = 'flex';
-                    }
-
-                    const tag = document.createElement('span');
-                    tag.className = 'session-tag';
-                    tag.textContent = 'Next Session';
-                    item.appendChild(tag);
-                }
-            });
         }
 
         // Toggle individual existing StudyTask record
