@@ -44,6 +44,23 @@ _LOCATION_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# Matches continuation rows with no course code on the same line:
+# e.g. "2 11-01-2027 (Mon) 02:30 PM - 05:30 PM Induk - DSI"
+_CONTINUATION_SAME_LINE = re.compile(
+    rf"^\s*(?:(?:section|sec\.?|seksyen|group|kumpulan)\s*[:#-]?\s*)?"
+    rf"([A-Z]?\d{{1,2}}[A-Z]?(?:\s*[,&/]\s*[A-Z]?\d{{1,2}}[A-Z]?)*)\s+"
+    rf"(?={_DATE_TOKEN})",
+    re.IGNORECASE,
+)
+
+# Matches standalone section line followed by a date on the very next line:
+# e.g. Line N: "2", Line N+1: "11-01-2027 (Mon)"
+_STANDALONE_SECTION_LINE = re.compile(
+    r"^\s*(?:(?:section|sec\.?|seksyen|group|kumpulan)\s*[:#-]?\s*)?"
+    r"([A-Z]?\d{1,2}[A-Z]?(?:\s*[,&/]\s*[A-Z]?\d{1,2}[A-Z]?)*)\s*$",
+    re.IGNORECASE,
+)
+
 
 def format_time_str(time_str):
     if not time_str:
@@ -70,7 +87,6 @@ def parse_time_slot(time_str):
     if not start_time or not end_time:
         return ""
 
-    # If only one endpoint has a meridiem, use it to disambiguate the other endpoint.
     if re.search(r"(?:AM|PM)\b", end_raw, re.IGNORECASE) and not re.search(r"(?:AM|PM)\b", start_raw, re.IGNORECASE):
         start_time = format_time_str(f"{start_raw} {end_raw.strip()[-2:]}")
     elif re.search(r"(?:AM|PM)\b", start_raw, re.IGNORECASE) and not re.search(r"(?:AM|PM)\b", end_raw, re.IGNORECASE):
@@ -78,11 +94,42 @@ def parse_time_slot(time_str):
     return f"{start_time} - {end_time}"
 
 
+def _is_continuation_start(lines, idx):
+    if idx >= len(lines):
+        return False
+    if _CONTINUATION_SAME_LINE.match(lines[idx]):
+        return True
+    if (
+        idx + 1 < len(lines)
+        and _STANDALONE_SECTION_LINE.match(lines[idx])
+        and _DATE_PATTERN.match(lines[idx + 1])
+    ):
+        return True
+    return False
+
+
 def _record_context(lines, index):
     end = index + 1
-    while end < len(lines) and end <= index + 6 and not _COURSE_PATTERN.search(lines[end]):
+    while (
+        end < len(lines)
+        and end <= index + 6
+        and not _COURSE_PATTERN.search(lines[end])
+        and not _is_continuation_start(lines, end)
+    ):
         end += 1
     return " ".join(lines[max(0, index - 1):end])
+
+
+def _continuation_context(lines, index):
+    end = index + 1
+    while (
+        end < len(lines)
+        and end <= index + 6
+        and not _COURSE_PATTERN.search(lines[end])
+        and not _is_continuation_start(lines, end)
+    ):
+        end += 1
+    return " ".join(lines[index:end])
 
 
 def _course_title(line, course_match, context):
@@ -136,37 +183,74 @@ def _extract_location(context):
 
 
 def extract_exam_data(pdf_text):
-    """Extract exam timetable rows with ISO and display dates."""
+    """Extract exam timetable rows with ISO and display dates, inheriting blank course cells."""
     if not pdf_text or not pdf_text.strip():
         return [], "No text extracted from PDF"
 
     lines = [line.strip() for line in pdf_text.splitlines() if line.strip()]
     exams = []
+    last_course = ""
+
     for index, line in enumerate(lines):
         course_match = _COURSE_PATTERN.search(line)
-        if not course_match:
+
+        # 1. Row with an explicit course code (e.g., BIE33103 - DOTNET PROGRAMMING)
+        if course_match:
+            context = _record_context(lines, index)
+            code = re.sub(r"\s+", "", course_match.group(1)).upper()
+            title = _course_title(line, course_match, context)
+            last_course = f"{code} - {title}" if title else code
+
+            raw_date_match = _DATE_PATTERN.search(context)
+            raw_date = raw_date_match.group(0).strip() if raw_date_match else ""
+            iso_date = format_date_to_iso(raw_date)
+            time_match = _TIME_RANGE_PATTERN.search(context)
+            time_slot = parse_time_slot(time_match.group(0)) if time_match else ""
+            raw_section = _extract_section(context, line, course_match)
+
+            sections = [s.strip() for s in re.split(r"[,&/]+", raw_section) if s.strip()] or [""]
+            for sec in sections:
+                exams.append({
+                    "course": last_course,
+                    "section": sec,
+                    "raw_date": raw_date,
+                    "iso_date": iso_date,
+                    "display_date": format_date_to_display(iso_date),
+                    "day": iso_date,
+                    "time_slot": time_slot,
+                    "location": _extract_location(context),
+                })
             continue
 
-        context = _record_context(lines, index)
-        raw_date_match = _DATE_PATTERN.search(context)
-        raw_date = raw_date_match.group(0).strip() if raw_date_match else ""
-        iso_date = format_date_to_iso(raw_date)
-        time_match = _TIME_RANGE_PATTERN.search(context)
-        time_slot = parse_time_slot(time_match.group(0)) if time_match else ""
-        code = re.sub(r"\s+", "", course_match.group(1)).upper()
-        title = _course_title(line, course_match, context)
-        course = f"{code} - {title}" if title else code
+        # 2. Continuation row (blank course cell, inherits last_course)
+        if last_course and _is_continuation_start(lines, index):
+            same_line_match = _CONTINUATION_SAME_LINE.match(line)
+            standalone_match = _STANDALONE_SECTION_LINE.match(line)
+            raw_section = (same_line_match or standalone_match).group(1).strip()
 
-        exams.append({
-            "course": course,
-            "section": _extract_section(context, line, course_match),
-            "raw_date": raw_date,
-            "iso_date": iso_date,
-            "display_date": format_date_to_display(iso_date),
-            "day": iso_date,
-            "time_slot": time_slot,
-            "location": _extract_location(context),
-        })
+            context = _continuation_context(lines, index)
+            raw_date_match = _DATE_PATTERN.search(context)
+            if not raw_date_match:
+                continue
+
+            raw_date = raw_date_match.group(0).strip()
+            iso_date = format_date_to_iso(raw_date)
+            time_match = _TIME_RANGE_PATTERN.search(context)
+            time_slot = parse_time_slot(time_match.group(0)) if time_match else ""
+
+            sections = [s.strip() for s in re.split(r"[,&/]+", raw_section) if s.strip()]
+            for sec in sections:
+                exams.append({
+                    "course": last_course,
+                    "section": sec,
+                    "raw_date": raw_date,
+                    "iso_date": iso_date,
+                    "display_date": format_date_to_display(iso_date),
+                    "day": iso_date,
+                    "time_slot": time_slot,
+                    "location": _extract_location(context),
+                })
+
     return exams, None
 
 
