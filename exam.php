@@ -433,7 +433,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
                 $notifStmt->execute([':studentID' => $studentID, ':message' => $notifMsg]);
                 $notifStmt->closeCursor();
 
-                if ($newExamID) {
+                /*if ($newExamID) {
                     try {
                         $semStart = $cData['startDate'] ?? date('Y-m-d');
                         $semEnd = $cData['endDate'] ?? date('Y-m-d');
@@ -441,6 +441,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
                         generateStudyTasksForExam($conn, $newExamID, $studentID, $examTitle);
                     } catch (Throwable $e) {
                         // Prevent individual sync errors from failing transaction
+                    }
+                }*/
+                    
+                if ($newExamID) {
+                    $conn->exec('SAVEPOINT sync_exam_sp');
+                    try {
+                        $semStart = $cData['startDate'] ?? date('Y-m-d');
+                        $semEnd = $cData['endDate'] ?? date('Y-m-d');
+                        $scheduleManager->syncExamSchedule($studentID, $newExamID, $examDate, $examCategory, $semStart, $semEnd, $difficulty, $calculatedStatus, $courseID);
+                        generateStudyTasksForExam($conn, $newExamID, $studentID, $examTitle);
+                        $conn->exec('RELEASE SAVEPOINT sync_exam_sp');
+                    } catch (Throwable $e) {
+                        $conn->exec('ROLLBACK TO SAVEPOINT sync_exam_sp');
+                        $conn->exec('RELEASE SAVEPOINT sync_exam_sp');
+                        error_log('Exam sync error: ' . $e->getMessage());
                     }
                 }
             }
