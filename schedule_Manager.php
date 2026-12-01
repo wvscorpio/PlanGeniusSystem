@@ -661,17 +661,17 @@ class ScheduleManager
 
         foreach ($daysList as $d) {
             if ($daysRemaining === $d) {
-                $time = (new DateTime())->format('Y-m-d H:i:s');
+                $time = self::nowUtc()->format('Y-m-d H:i:s');
                 $deadlineText = TaskTypeHelper::getDeadlineNotification($taskType, $d);
                 $msg = sprintf('[%s] %s: %s', $courseCode, $title, $deadlineText);
-                $this->createNotification($studentID, $msg, $time, $referenceID, $referenceType, 'Reminder', new DateTime($time));
+                $this->createNotification($studentID, $msg, $time, $referenceID, $referenceType, 'Reminder', new DateTime($time, new DateTimeZone('UTC')));
             }
         }
 
         if ($daysRemaining === 0) {
-            $time = (new DateTime())->format('Y-m-d H:i:s');
+            $time = self::nowUtc()->format('Y-m-d H:i:s');
             $msg = sprintf('[%s] %s is due TODAY!', $courseCode, $title);
-            $this->createNotification($studentID, $msg, $time, $referenceID, $referenceType, 'DueToday', new DateTime($time));
+            $this->createNotification($studentID, $msg, $time, $referenceID, $referenceType, 'DueToday', new DateTime($time, new DateTimeZone('UTC')));
         }
     }
 
@@ -685,9 +685,9 @@ class ScheduleManager
         $title = $details['title'] ?? $referenceType;
         $normalizedType = TaskTypeHelper::normalizeType($taskType);
 
-        $time = (new DateTime())->format('Y-m-d H:i:s');
+        $time = self::nowUtc()->format('Y-m-d H:i:s');
         $msg = sprintf('[%s] OVERDUE (%s): %s was due on %s', $courseCode, $normalizedType, $title, $details['dueDate'] ?? 'earlier');
-        $this->createNotification($studentID, $msg, $time, $referenceID, $referenceType, 'Overdue', new DateTime($time));
+        $this->createNotification($studentID, $msg, $time, $referenceID, $referenceType, 'Overdue', new DateTime($time, new DateTimeZone('UTC')));
     }
 
     public function getTaskDetails(int $referenceID, string $referenceType): array
@@ -760,6 +760,17 @@ class ScheduleManager
         } catch (Exception $e) {
             return false;
         }
+    }
+
+    /**
+     * Notification times are always saved in UTC (like CURRENT_TIMESTAMP in the database).
+     * notifications.php converts them to Malaysian time for display.
+     * Using plain "new DateTime()" here was wrong: pages that set Asia/Kuala_Lumpur as the
+     * default timezone (e.g. assignments.php) saved Malaysian time, which then showed 8 hours ahead.
+     */
+    private static function nowUtc(): DateTime
+    {
+        return new DateTime('now', new DateTimeZone('UTC'));
     }
 
     private function createNotification(
