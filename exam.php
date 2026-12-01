@@ -628,7 +628,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
                 }
             }
 
-            echo json_encode(['success' => true]);
+            echo json_encode(['success' => true, 'examID' => $newExamID]);
             exit;
         } catch (PDOException $e) {
             echo json_encode(['success' => false, 'error' => 'Failed to add assessment record: ' . $e->getMessage()]);
@@ -1162,6 +1162,7 @@ try {
     <title>Exam Management - PlanGenius</title>
     <link rel="stylesheet" href="css/style.css">
     <script src="https://unpkg.com/@phosphor-icons/web"></script>
+    <script src="js/focus-item.js"></script>
 </head>
 <body>
     <?php 
@@ -2335,7 +2336,7 @@ try {
 
                 showNotification(examID > 0 ? 'Assessment updated successfully.' : 'Assessment saved successfully.', 'success');
                 closeModal('addAssessmentModal');
-                setTimeout(() => location.reload(), 1200);
+                setTimeout(() => reloadAndFocus(examID > 0 ? examID : data.examID), 1200);
             } catch (err) {
                 showNotification(err.message || 'Error saving assessment', 'error');
                 if (saveBtn) {
@@ -2810,6 +2811,11 @@ try {
                 }
             });
         }
+
+        // ?focus=<examID> (from a notification or after saving) jumps to that exam
+        document.addEventListener('DOMContentLoaded', function () {
+            focusFromUrl('exam-');
+        });
     </script>
 </body>
 </html>

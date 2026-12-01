@@ -291,7 +291,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
                 // continue silently
             }
 
-            echo json_encode(['success' => true]);
+            echo json_encode(['success' => true, 'assignmentID' => (int)$newAssignmentID]);
             exit;
         } catch (PDOException $e) {
             if ($conn->inTransaction()) { // <-- ADD THESE 3 LINES
@@ -625,6 +625,7 @@ try {
     <title>Assignments - PlanGenius</title>
     <link rel="stylesheet" href="css/style.css">
     <script src="https://unpkg.com/@phosphor-icons/web"></script>
+    <script src="js/focus-item.js"></script>
     <style>
         /* Enhanced Smart PDF Upload Modal Styles */
         #addAssignmentModal {
@@ -1857,9 +1858,9 @@ try {
 
                 if (newStatus === 'Completed') {
                     showNotification('Assessment marked as completed.', 'success');
-                    setTimeout(() => location.reload(), 1500);
+                    setTimeout(() => reloadAndFocus(assignmentID), 1500);
                 } else {
-                    setTimeout(() => location.reload(), 500);
+                    setTimeout(() => reloadAndFocus(assignmentID), 500);
                 }
             } catch (err) {
                 showNotification('Could not save progress to server', 'error');
@@ -1931,7 +1932,7 @@ try {
 
                 if (newStatus === 'Completed') {
                     showNotification('Assessment marked as completed.', 'success');
-                    setTimeout(() => location.reload(), 1500);
+                    setTimeout(() => reloadAndFocus(assignmentID), 1500);
                 }
             } catch (err) {
                 showNotification('Could not save progress to server', 'error');
@@ -2201,7 +2202,7 @@ try {
                 setTimeout(() => {
                     showNotification('Assessment successfully created.', 'success');
                     closeModal('addAssignmentModal');
-                    location.reload();
+                    reloadAndFocus(saveData.assignmentID);
                 }, 900);
 
             } catch (err) {
@@ -2248,7 +2249,7 @@ try {
 
                 showNotification('Assessment created successfully.', 'success');
                 closeModal('addAssignmentModal');
-                setTimeout(() => location.reload(), 900);
+                setTimeout(() => reloadAndFocus(data.assignmentID), 900);
             } catch (err) {
                 showNotification(err.message || 'Failed to create assessment.', 'error');
                 btn.disabled = false;
@@ -2319,7 +2320,7 @@ try {
                 
                 showNotification('Assessment updated successfully.', 'success');
                 closeModal('editAssignmentModal');
-                setTimeout(() => location.reload(), 1500);
+                setTimeout(() => reloadAndFocus(assignmentID), 1500);
 
             } catch (err) {
                 showNotification(err.message || 'Error updating assessment', 'error');
@@ -2367,6 +2368,10 @@ try {
         });
 
         document.addEventListener("DOMContentLoaded", function() {
+            // ?focus=<assignmentID> (from a notification or after saving) jumps to that assignment
+            if (focusFromUrl('assignment-')) {
+                return;
+            }
             const urlParams = new URLSearchParams(window.location.search);
             const filterParam = urlParams.get('filter');
             if (filterParam) {
