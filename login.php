@@ -1,5 +1,6 @@
 <?php
 include 'dbConn.php';
+require_once __DIR__ . '/includes/LoginThrottle.php';
 session_start();
 $message = '';
 $successMessage = '';
@@ -35,11 +36,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $message = 'Please enter your password.';
     } else {
         try {
+            // Stop password guessing: too many wrong passwords locks this email (or IP) for 15 minutes
+            $throttle = new LoginThrottle($conn);
+            $clientIp = LoginThrottle::clientIp();
+            $lockedFor = $throttle->secondsLocked($email, $clientIp);
+            if ($lockedFor > 0) {
+                throw new LoginLockedException(LoginThrottle::lockMessage($lockedFor));
+            }
+
             $stmt = $conn->prepare('SELECT "studentID", "firstName", "lastName", "password" FROM "Student" WHERE "email" = :email LIMIT 1');
             $stmt->execute([':email' => $email]);
             $user = $stmt->fetch(PDO::FETCH_ASSOC);
 
             if ($user && password_verify($password, $user['password'])) {
+                $throttle->clear($email);
                 // New session ID on login (prevents session fixation)
                 session_regenerate_id(true);
                 $_SESSION['studentID'] = $user['studentID'];
@@ -52,7 +62,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 exit;
             }
 
-            $message = 'Email or password is incorrect.';
+            $attemptsLeft = $throttle->recordFailure($email, $clientIp);
+            if ($attemptsLeft === 0) {
+                $message = LoginThrottle::lockMessage(LoginThrottle::WINDOW_MINUTES * 60);
+            } elseif ($attemptsLeft <= 2) {
+                $message = 'Email or password is incorrect. ' . $attemptsLeft . ' attempt' . ($attemptsLeft === 1 ? '' : 's') . ' left before your account is locked for 15 minutes.';
+            } else {
+                $message = 'Email or password is incorrect.';
+            }
+        } catch (LoginLockedException $e) {
+            $message = $e->getMessage();
         } catch (PDOException $e) {
             error_log('PlanGenius login error: ' . $e->getMessage());
             $message = 'Unable to log in right now. Please try again in a moment.';
