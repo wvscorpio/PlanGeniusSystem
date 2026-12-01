@@ -3,6 +3,11 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/vendor/autoload.php';
 
+// PlanGenius runs on Malaysian time everywhere ("today", due dates, study session dates).
+// Without this, Render uses UTC, so before 8 AM in Malaysia "today" was still yesterday.
+// Notification timestamps are saved in UTC explicitly, so they are not affected.
+date_default_timezone_set('Asia/Kuala_Lumpur');
+
 $envDirectory = is_file(__DIR__ . '/.env') ? __DIR__ : __DIR__ . '/.env';
 $envFiles = is_file($envDirectory . '/.env') ? ['.env'] : ['.env.local'];
 Dotenv\Dotenv::createImmutable($envDirectory, $envFiles)->safeLoad();

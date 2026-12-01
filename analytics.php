@@ -308,92 +308,122 @@ unset($cd);
 
 // ---------------------------------------------------------
 // 7. Save Weekly Historical Snapshot (Active/Current Semesters Only)
+//    One row per week. The current week's row is refreshed on every visit, so changes made
+//    during the week (new study sessions, completed items...) show up straight away.
+//    Past weeks are never changed.
 // ---------------------------------------------------------
 if ($selectedSemesterID && !$isPastSemester) {
     try {
+        $todayMy = date('Y-m-d'); // Malaysian date (dbConn.php sets Asia/Kuala_Lumpur)
+
         $checkStmt = $conn->prepare('
-            SELECT "analyticsID" 
-            FROM "AnalyticsHistory" 
-            WHERE "studentID" = :studentID 
-              AND "semesterID" = :semesterID 
-              AND DATE_TRUNC(\'week\', "recordDate") = DATE_TRUNC(\'week\', CURRENT_DATE)
+            SELECT "analyticsID"
+            FROM "AnalyticsHistory"
+            WHERE "studentID" = :studentID
+              AND "semesterID" = :semesterID
+              AND DATE_TRUNC(\'week\', "recordDate") = DATE_TRUNC(\'week\', CAST(:today AS date))
+            ORDER BY "analyticsID" DESC
             LIMIT 1
         ');
         $checkStmt->execute([
             ':studentID' => $studentID,
-            ':semesterID' => $selectedSemesterID
+            ':semesterID' => $selectedSemesterID,
+            ':today' => $todayMy,
         ]);
         $existingSnapshotID = $checkStmt->fetchColumn();
 
-        if (!$existingSnapshotID) {
-            $subStmt = $conn->prepare('
-                SELECT 
-                    COUNT(*) as total_subtasks,
-                    SUM(CASE WHEN (st."isCompleted" = true OR st."isCompleted" = \'true\' OR st."isCompleted" = \'t\' OR st."isCompleted" = \'1\') THEN 1 ELSE 0 END) as completed_subtasks
-                FROM "SubTask" st
-                JOIN "Assignment" a ON st."assignmentID" = a."assignmentID"
-                JOIN "Course" c ON a."courseID" = c."courseID"
-                WHERE c."semesterID" = :semesterID
-            ');
-            $subStmt->execute([':semesterID' => $selectedSemesterID]);
-            $subRes = $subStmt->fetch(PDO::FETCH_ASSOC);
-            $totalSubtasks = (int)($subRes['total_subtasks'] ?? 0);
-            $completedSubtasks = (int)($subRes['completed_subtasks'] ?? 0);
+        $subStmt = $conn->prepare('
+            SELECT
+                COUNT(*) as total_subtasks,
+                SUM(CASE WHEN (st."isCompleted" = true OR st."isCompleted" = \'true\' OR st."isCompleted" = \'t\' OR st."isCompleted" = \'1\') THEN 1 ELSE 0 END) as completed_subtasks
+            FROM "SubTask" st
+            JOIN "Assignment" a ON st."assignmentID" = a."assignmentID"
+            JOIN "Course" c ON a."courseID" = c."courseID"
+            WHERE c."semesterID" = :semesterID
+        ');
+        $subStmt->execute([':semesterID' => $selectedSemesterID]);
+        $subRes = $subStmt->fetch(PDO::FETCH_ASSOC);
 
+        $snapshotValues = [
+            ':today' => $todayMy,
+            ':overallProgress' => $overall_progress,
+            ':totalStudyHours' => $totalStudyHours,
+            ':completedStudyTasks' => $completedStudyTasks,
+            ':totalStudyTasks' => $totalStudyTasks,
+            ':completedSubtasks' => (int)($subRes['completed_subtasks'] ?? 0),
+            ':totalSubtasks' => (int)($subRes['total_subtasks'] ?? 0),
+            ':completedItems' => $completed_tasks,
+            ':upcomingItems' => $upcoming_tasks,
+            ':overdueItems' => $overdue_count,
+            ':assignmentCompleted' => $assignmentCompletedCount,
+            ':examCompleted' => $examCompletedCount,
+        ];
+
+        $conn->beginTransaction();
+
+        if ($existingSnapshotID) {
+            // Refresh this week's snapshot with the latest numbers
+            $updateHist = $conn->prepare('
+                UPDATE "AnalyticsHistory" SET
+                    "recordDate" = :today, "overallProgress" = :overallProgress,
+                    "totalStudyHours" = :totalStudyHours, "completedStudyTasks" = :completedStudyTasks,
+                    "totalStudyTasks" = :totalStudyTasks, "completedSubtasks" = :completedSubtasks,
+                    "totalSubtasks" = :totalSubtasks, "completedItems" = :completedItems,
+                    "upcomingItems" = :upcomingItems, "overdueItems" = :overdueItems,
+                    "assignmentCompleted" = :assignmentCompleted, "examCompleted" = :examCompleted
+                WHERE "analyticsID" = :analyticsID
+            ');
+            $updateHist->execute($snapshotValues + [':analyticsID' => $existingSnapshotID]);
+            $snapshotID = $existingSnapshotID;
+
+            $conn->prepare('DELETE FROM "AnalyticsCourseHistory" WHERE "analyticsID" = :analyticsID')
+                 ->execute([':analyticsID' => $snapshotID]);
+        } else {
             $insertHist = $conn->prepare('
                 INSERT INTO "AnalyticsHistory" (
-                    "studentID", "semesterID", "recordDate", "overallProgress", 
-                    "totalStudyHours", "completedStudyTasks", "totalStudyTasks", 
-                    "completedSubtasks", "totalSubtasks", "completedItems", 
+                    "studentID", "semesterID", "recordDate", "overallProgress",
+                    "totalStudyHours", "completedStudyTasks", "totalStudyTasks",
+                    "completedSubtasks", "totalSubtasks", "completedItems",
                     "upcomingItems", "overdueItems", "assignmentCompleted", "examCompleted"
                 ) VALUES (
-                    :studentID, :semesterID, CURRENT_DATE, :overallProgress,
+                    :studentID, :semesterID, :today, :overallProgress,
                     :totalStudyHours, :completedStudyTasks, :totalStudyTasks,
                     :completedSubtasks, :totalSubtasks, :completedItems,
                     :upcomingItems, :overdueItems, :assignmentCompleted, :examCompleted
                 ) RETURNING "analyticsID"
             ');
-            $insertHist->execute([
-                ':studentID' => $studentID,
-                ':semesterID' => $selectedSemesterID,
-                ':overallProgress' => $overall_progress,
-                ':totalStudyHours' => $totalStudyHours,
-                ':completedStudyTasks' => $completedStudyTasks,
-                ':totalStudyTasks' => $totalStudyTasks,
-                ':completedSubtasks' => $completedSubtasks,
-                ':totalSubtasks' => $totalSubtasks,
-                ':completedItems' => $completed_tasks,
-                ':upcomingItems' => $upcoming_tasks,
-                ':overdueItems' => $overdue_count,
-                ':assignmentCompleted' => $assignmentCompletedCount,
-                ':examCompleted' => $examCompletedCount
-            ]);
-            $newAnalyticsID = $insertHist->fetchColumn();
+            $insertHist->execute($snapshotValues + [':studentID' => $studentID, ':semesterID' => $selectedSemesterID]);
+            $snapshotID = $insertHist->fetchColumn();
+        }
 
-            if ($newAnalyticsID && !empty($course_data)) {
-                $insertCourseHist = $conn->prepare('
-                    INSERT INTO "AnalyticsCourseHistory" (
-                        "analyticsID", "semesterID", "courseID", "courseCode", "courseName", "totalItems", "completedItems", "progressPercent"
-                    ) VALUES (
-                        :analyticsID, :semesterID, :courseID, :courseCode, :courseName, :totalItems, :completedItems, :progressPercent
-                    )
-                ');
-                foreach ($course_data as $cId => $cd) {
-                    $insertCourseHist->execute([
-                        ':analyticsID' => $newAnalyticsID,
-                        ':semesterID' => $selectedSemesterID,
-                        ':courseID' => $cId,
-                        ':courseCode' => $cd['code'],
-                        ':courseName' => $cd['name'],
-                        ':totalItems' => $cd['total_count'],
-                        ':completedItems' => $cd['completed_count'],
-                        ':progressPercent' => $cd['progress_percent']
-                    ]);
-                }
+        if ($snapshotID && !empty($course_data)) {
+            $insertCourseHist = $conn->prepare('
+                INSERT INTO "AnalyticsCourseHistory" (
+                    "analyticsID", "semesterID", "courseID", "courseCode", "courseName", "totalItems", "completedItems", "progressPercent"
+                ) VALUES (
+                    :analyticsID, :semesterID, :courseID, :courseCode, :courseName, :totalItems, :completedItems, :progressPercent
+                )
+            ');
+            foreach ($course_data as $cId => $cd) {
+                $insertCourseHist->execute([
+                    ':analyticsID' => $snapshotID,
+                    ':semesterID' => $selectedSemesterID,
+                    ':courseID' => $cId,
+                    ':courseCode' => $cd['code'],
+                    ':courseName' => $cd['name'],
+                    ':totalItems' => $cd['total_count'],
+                    ':completedItems' => $cd['completed_count'],
+                    ':progressPercent' => $cd['progress_percent']
+                ]);
             }
         }
+
+        $conn->commit();
     } catch (PDOException $e) {
-        // Handle insertion error gracefully
+        if ($conn->inTransaction()) {
+            $conn->rollBack();
+        }
+        error_log('PlanGenius analytics snapshot failed: ' . $e->getMessage());
     }
 }
 
