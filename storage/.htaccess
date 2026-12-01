@@ -1,0 +1,2 @@
+# Block browser access to logs (used by XAMPP/localhost; Render uses docker/apache-security.conf)
+Require all denied

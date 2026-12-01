@@ -1,0 +1,3 @@
+# Block direct browser access to student PDFs (used by XAMPP/localhost).
+# PDFs are opened through view_pdf.php, which checks the logged-in owner.
+Require all denied

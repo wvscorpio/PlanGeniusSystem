@@ -322,7 +322,25 @@ final class NotificationChecker
 $isCli = PHP_SAPI === 'cli';
 $studentID = null;
 
-if (!$isCli) {
+/**
+ * Scheduled (cron) mode: an external scheduler calls
+ *   https://<your-site>/notification_checker.php?token=<CRON_SECRET>
+ * and reminders are checked for ALL students. CRON_SECRET is set in Render's Environment tab.
+ */
+$cronSecret = (string)($_ENV['CRON_SECRET'] ?? getenv('CRON_SECRET') ?: '');
+$providedToken = (string)($_SERVER['HTTP_X_CRON_TOKEN'] ?? $_GET['token'] ?? '');
+$isScheduledRun = !$isCli
+    && strlen($cronSecret) >= 16
+    && $providedToken !== ''
+    && hash_equals($cronSecret, $providedToken);
+
+if (!$isCli && !$isScheduledRun) {
+    if ($providedToken !== '') {
+        // A token was sent but it is wrong (or CRON_SECRET is not configured)
+        http_response_code(403);
+        header('Content-Type: application/json');
+        exit(json_encode(['error' => 'Invalid scheduler token.']));
+    }
     if (session_status() === PHP_SESSION_NONE) {
         session_start();
     }

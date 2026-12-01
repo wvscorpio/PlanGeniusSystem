@@ -3,6 +3,7 @@ include 'dbConn.php';
 session_start();
 date_default_timezone_set('Asia/Kuala_Lumpur');
 require_once __DIR__ . '/schedule_Manager.php';
+require_once __DIR__ . '/includes/PdfStorage.php';
 $errors = [];
 $message = '';
 
@@ -249,6 +250,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
 
             $conn->commit(); // <-- ADD THIS
 
+            // Keep a permanent copy in Supabase Storage (Render's disk is wiped on restart)
+            if ($dbPdfFile !== '' && $filePath && is_file($filePath)) {
+                $pdfStorage = new PdfStorage();
+                if ($pdfStorage->isEnabled() && !$pdfStorage->upload($filePath, 'assignments/' . $dbPdfFile)) {
+                    error_log('PlanGenius: could not copy ' . $dbPdfFile . ' to Supabase Storage');
+                }
+            }
+
             // Generate schedule + notifications for this assignment
             try {
                 $scheduleManager = new ScheduleManager($conn);
@@ -458,19 +467,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
         $assignmentID = intval($input['assignmentID'] ?? 0);
         try {
             $check = $conn->prepare('
-                SELECT 1 FROM "Assignment" a
+                SELECT a."pdfFile" FROM "Assignment" a
                 JOIN "Course" c ON a."courseID" = c."courseID"
                 JOIN "SemesterPlan" s ON c."semesterID" = s."semesterID"
                 WHERE a."assignmentID" = :assignmentID AND s."studentID" = :studentID
             ');
             $check->execute([':assignmentID' => $assignmentID, ':studentID' => $studentID]);
-            if (!$check->fetch()) {
+            $assignmentRow = $check->fetch(PDO::FETCH_ASSOC);
+            if (!$assignmentRow) {
                 echo json_encode(['success' => false, 'error' => 'Assignment not found or unauthorized']);
                 exit;
             }
 
             $delAssignment = $conn->prepare('DELETE FROM "Assignment" WHERE "assignmentID" = :assignmentID');
             $delAssignment->execute([':assignmentID' => $assignmentID]);
+
+            // Remove the attached PDF (local copy and Supabase Storage copy)
+            $deletedPdf = basename(trim((string)($assignmentRow['pdfFile'] ?? '')));
+            if ($deletedPdf !== '') {
+                $localPdf = __DIR__ . '/uploads/assignments/' . $deletedPdf;
+                if (is_file($localPdf)) {
+                    @unlink($localPdf);
+                }
+                (new PdfStorage())->delete('assignments/' . $deletedPdf);
+            }
             
             try {
                 $delS = $conn->prepare('DELETE FROM "Schedule" WHERE "referenceID" = :ref AND "referenceType" = \'Assignment\'');
@@ -1236,7 +1256,7 @@ try {
                                     </div>
                                     <div class="assignment-actions">
                                         <?php if(!empty($assignment['pdfFile'])): ?>
-                                            <a href="uploads/assignments/<?= htmlspecialchars($assignment['pdfFile']) ?>" target="_blank" title="View Document">
+                                            <a href="view_pdf.php?id=<?= (int)$assignment['assignmentID'] ?>" target="_blank" rel="noopener" title="View Document">
                                                 <i class="ph ph-file-pdf"></i>
                                             </a>
                                         <?php endif; ?>

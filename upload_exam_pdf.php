@@ -40,59 +40,29 @@ if ($mimeType !== 'application/pdf') {
     exit;
 }
 
-// Create uploads directory
-$uploadsDir = __DIR__ . '/uploads/assignments';
+// Create uploads directory for exam timetables
+$uploadsDir = __DIR__ . '/uploads/exams';
 if (!is_dir($uploadsDir)) {
     mkdir($uploadsDir, 0755, true);
 }
 
 // --- AUTOMATIC ORPHAN FILE CLEANUP ---
-// Delete any PDF in the uploads directory that is not linked to an assignment in the database
+// Delete exam timetable PDFs older than 1 hour that are not linked to any exam record
 try {
-    $dbPdfsStmt = $conn->query('SELECT "pdfFile" FROM "Assignment" WHERE "pdfFile" IS NOT NULL AND "pdfFile" != \'\'');
-    $activePdfs = $dbPdfsStmt->fetchAll(PDO::FETCH_COLUMN);
-    $activePdfsSet = array_flip($activePdfs);
+    $dbPdfsStmt = $conn->query('SELECT DISTINCT "pdfFile" FROM "Exam" WHERE "pdfFile" IS NOT NULL AND "pdfFile" != \'\'');
+    $activePdfsSet = array_flip(array_map('basename', $dbPdfsStmt->fetchAll(PDO::FETCH_COLUMN)));
 
-    $diskFiles = glob($uploadsDir . '/*.pdf');
-    if ($diskFiles) {
-        foreach ($diskFiles as $diskFile) {
-            $baseName = basename($diskFile);
-            if (!isset($activePdfsSet[$baseName])) {
-                @unlink($diskFile); // Delete orphaned file
-            }
+    foreach (glob($uploadsDir . '/*.pdf') ?: [] as $diskFile) {
+        if (!isset($activePdfsSet[basename($diskFile)]) && filemtime($diskFile) < time() - 3600) {
+            @unlink($diskFile);
         }
     }
 } catch (Exception $e) {
     // Continue if cleanup fails
 }
 
-// --- DUPLICATE PDF FILE HASH VALIDATION ---
-$pdfHash = hash_file('sha256', $file['tmp_name']);
-
-try {
-    $hashCheck = $conn->prepare('
-        SELECT 1 FROM "Assignment" a
-        JOIN "Course" c ON a."courseID" = c."courseID"
-        JOIN "SemesterPlan" s ON c."semesterID" = s."semesterID"
-        WHERE s."studentID" = :studentID AND a."pdfHash" = :pdfHash
-        LIMIT 1
-    ');
-    $hashCheck->execute([
-        ':studentID' => $studentID,
-        ':pdfHash' => $pdfHash
-    ]);
-    
-    if ($hashCheck->fetch()) {
-        echo json_encode(['success' => false, 'error' => 'This assessment document has already been uploaded.']);
-        exit;
-    }
-} catch (PDOException $e) {
-    echo json_encode(['success' => false, 'error' => 'Database error during file validation.']);
-    exit;
-}
-
 // Generate unique filename
-$filename = 'assignment_' . $studentID . '_' . time() . '_' . uniqid() . '.pdf';
+$filename = 'exam_timetable_' . time() . '_' . uniqid() . '.pdf';
 $filePath = $uploadsDir . '/' . $filename;
 
 // Move uploaded file
@@ -110,7 +80,7 @@ if ($output === null) {
     unlink($filePath);
     echo json_encode([
         'success' => false,
-        'error' => 'PDF extraction service unavailable. Please enter assignment details manually.',
+        'error' => 'PDF extraction service unavailable. Please enter exam details manually.',
         'filePath' => $filename
     ]);
     exit;
