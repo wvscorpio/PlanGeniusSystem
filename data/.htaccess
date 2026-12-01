@@ -1,0 +1,2 @@
+# Block browser access to internal JSON data (used by XAMPP/localhost)
+Require all denied

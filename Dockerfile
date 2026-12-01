@@ -29,10 +29,14 @@ RUN if [ -f "requirements.txt" ]; then pip3 install --break-system-packages -r r
     && pip3 install --break-system-packages PyPDF2 pandas psycopg2-binary python-dotenv
 
 # Ensure uploads folder exists and Apache (www-data) has write permission
-RUN mkdir -p /var/www/html/uploads \
+RUN mkdir -p /var/www/html/uploads/assignments /var/www/html/uploads/exams /var/www/html/storage/logs \
     && chown -R www-data:www-data /var/www/html \
     && chmod -R 755 /var/www/html \
-    && chmod -R 775 /var/www/html/uploads
+    && chmod -R 775 /var/www/html/uploads /var/www/html/storage
+
+# Block browser access to logs, uploads, Python scripts and other internal files
+COPY docker/apache-security.conf /etc/apache2/conf-available/plangenius-security.conf
+RUN a2enconf plangenius-security
 
 # Configure Apache to listen on Render's dynamic PORT (defaults to 10000)
 CMD sed -i "s/80/${PORT:-10000}/g" /etc/apache2/sites-available/000-default.conf /etc/apache2/ports.conf \

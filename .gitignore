@@ -3,3 +3,5 @@
 /storage/logs/
 vendor/
 node_modules/
+# Student-uploaded PDFs (stored in Supabase Storage in production)
+/uploads/**/*.pdf

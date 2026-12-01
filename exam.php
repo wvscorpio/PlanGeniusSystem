@@ -5,30 +5,18 @@ require_once __DIR__ . '/schedule_Manager.php';
 $errors = [];
 $message = '';
 
-/*$studentID = $_SESSION['studentID'] ?? null;
+$studentID = trim((string)($_SESSION['studentID'] ?? $_SESSION['student_id'] ?? ''));
 
-if (!$studentID) {
+// Redirect guests to the login page instead of crashing further down
+if ($studentID === '') {
     header('Location: login.php');
     exit;
-}*/
-
-$studentID = trim($_SESSION['studentID'] ?? $_SESSION['student_id'] ?? '');
-
-if ($studentID !== '') {
-    $stmt = $conn->prepare('SELECT * FROM "Exam" WHERE "studentID" = :studentID');
-    $stmt->bindValue(':studentID', $studentID, PDO::PARAM_STR);
-    $stmt->execute();
-
-    // fetchAll() retrieves an array of all matching rows
-    $exams = $stmt->fetchAll(PDO::FETCH_ASSOC);
-
-    /*if (!empty($exams)) {
-        foreach ($exams as $exam) {
-            // Updated column keys to match your DB schema ("examTitle" & "examID")
-            echo htmlspecialchars($exam['examTitle'] ?? $exam['examID'], ENT_QUOTES, 'UTF-8');
-        }
-    }*/
 }
+
+$stmt = $conn->prepare('SELECT * FROM "Exam" WHERE "studentID" = :studentID');
+$stmt->bindValue(':studentID', $studentID, PDO::PARAM_STR);
+$stmt->execute();
+$exams = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
 // Fetch current preferred study time
 $scheduleManager = new ScheduleManager($conn);
@@ -921,15 +909,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
                 exit;
             }
 
-            if (!empty($row['pdfFile']) && file_exists($row['pdfFile'])) {
-                @unlink($row['pdfFile']);
-            }
-
             $scheduleManager = new ScheduleManager($conn);
             $scheduleManager->cleanupTaskData($studentID, $examID, 'Exam');
 
             $delExam = $conn->prepare('DELETE FROM "Exam" WHERE "examID" = :examID');
             $delExam->execute([':examID' => $examID]);
+
+            // One timetable PDF is shared by several exams: delete it only when no exam uses it anymore
+            $examPdf = basename(trim((string)($row['pdfFile'] ?? '')));
+            if ($examPdf !== '') {
+                $stillUsed = $conn->prepare('SELECT 1 FROM "Exam" WHERE "pdfFile" = :pdfFile LIMIT 1');
+                $stillUsed->execute([':pdfFile' => $row['pdfFile']]);
+                $localExamPdf = __DIR__ . '/uploads/exams/' . $examPdf;
+                if (!$stillUsed->fetch() && is_file($localExamPdf)) {
+                    @unlink($localExamPdf);
+                }
+            }
             
             try {
                 $delS = $conn->prepare('DELETE FROM "Schedule" WHERE "referenceID" = :ref AND LOWER(TRIM("referenceType")) = \'exam\'');
