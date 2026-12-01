@@ -40,6 +40,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $user = $stmt->fetch(PDO::FETCH_ASSOC);
 
             if ($user && password_verify($password, $user['password'])) {
+                // New session ID on login (prevents session fixation)
+                session_regenerate_id(true);
                 $_SESSION['studentID'] = $user['studentID'];
                 $_SESSION['firstName'] = $user['firstName'];
                 $_SESSION['lastName'] = $user['lastName'];
@@ -52,9 +54,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $message = 'Email or password is incorrect.';
         } catch (PDOException $e) {
-            $message = 'Login error: ' . $e->getMessage();
+            error_log('PlanGenius login error: ' . $e->getMessage());
+            $message = 'Unable to log in right now. Please try again in a moment.';
         }
     }
+} elseif (isset($_GET['expired'])) {
+    // Sent here by js/session-guard.js when a page action finds the login has expired
+    $message = 'Your session has expired. Please log in again.';
 }
 ?>
 <!doctype html>

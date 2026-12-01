@@ -42,6 +42,11 @@ RUN a2enconf plangenius-security
 RUN printf 'display_errors = Off\ndisplay_startup_errors = Off\nlog_errors = On\nerror_log = /dev/stderr\nerror_reporting = E_ALL & ~E_DEPRECATED\n' \
     > "$PHP_INI_DIR/conf.d/zz-plangenius-errors.ini"
 
+# Keep logins in the Supabase database (Render's disk is wiped on every restart/deploy).
+# Logins last 1 day of inactivity; cookies are HTTPS-only, hidden from JavaScript, and same-site.
+RUN printf 'auto_prepend_file = /var/www/html/includes/session_bootstrap.php\nsession.gc_maxlifetime = 86400\nsession.use_strict_mode = 1\nsession.cookie_httponly = 1\nsession.cookie_secure = 1\nsession.cookie_samesite = Lax\n' \
+    > "$PHP_INI_DIR/conf.d/zz-plangenius-sessions.ini"
+
 # Configure Apache to listen on Render's dynamic PORT (defaults to 10000)
 CMD sed -i "s/80/${PORT:-10000}/g" /etc/apache2/sites-available/000-default.conf /etc/apache2/ports.conf \
     && apache2-foreground
