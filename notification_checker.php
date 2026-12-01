@@ -160,6 +160,11 @@ final class NotificationChecker
 
         if (!$sent) {
             $results['failed']++;
+            // Show the reason, so a scheduler test run explains the failure (listed once if repeated)
+            $reason = 'Email failed: ' . $this->emailService->lastError();
+            if (!in_array($reason, $results['errors'], true)) {
+                $results['errors'][] = $reason;
+            }
             return;
         }
 

@@ -13,14 +13,22 @@ Dotenv\Dotenv::createImmutable($envDirectory, $envFiles)->safeLoad();
 final class EmailService
 {
     private string $logFile;
+    private string $lastError = '';
 
     public function __construct(?string $logFile = null)
     {
         $this->logFile = $logFile ?? dirname(__DIR__) . '/storage/logs/email.log';
     }
 
+    /** Reason the last send() failed (empty after a successful send). */
+    public function lastError(): string
+    {
+        return $this->lastError;
+    }
+
     public function send(string $recipientEmail, string $recipientName, string $subject, string $htmlBody): bool
     {
+        $this->lastError = '';
         try {
             $mail = $this->createMailer();
             $mail->addAddress($recipientEmail, $recipientName);
@@ -35,6 +43,7 @@ final class EmailService
             ]);
             return true;
         } catch (\Throwable $exception) {
+            $this->lastError = $exception->getMessage();
             $this->log('error', 'Email failed', [
                 'recipient' => $recipientEmail,
                 'subject' => $subject,
