@@ -66,7 +66,7 @@
     <!-- TOP DEMO NOTICE BANNER -->
     <div class="bg-amber-50 border-b border-amber-200 px-4 py-2.5 text-xs text-amber-900 text-center font-medium flex items-center justify-center gap-2 shadow-sm">
         <i class="ph ph-info text-amber-600 text-base"></i>
-        <span><strong>Interactive System Demo:</strong> Exploring sample student records for <em>ANIS AQILAH ABU</em> across all 8 modules by academic flow. Interactions take place in-browser without modifying production data.</span>
+        <span><strong>Interactive System Demo:</strong> Exploring sample student records for <em>John Doe</em> across all 8 modules by academic flow. Interactions take place in-browser without modifying production data.</span>
     </div>
 
     <!-- WINDOWS DESKTOP BROWSER FRAME CONTAINER -->
@@ -158,11 +158,11 @@
                 <div class="pt-6 border-t border-slate-100 space-y-3">
                     <div class="flex items-center gap-3 p-2.5 bg-slate-50 rounded-xl border border-slate-100">
                         <div class="w-8 h-8 rounded-full bg-lilac-200 text-accent-purple font-bold text-xs flex items-center justify-center shrink-0">
-                            AA
+                            JD
                         </div>
                         <div class="overflow-hidden">
-                            <p class="text-xs font-bold text-slate-800 truncate">ANIS AQILAH ABU</p>
-                            <p class="text-[10px] text-slate-400 truncate">aqilahsairi0310@gmail.com</p>
+                            <p class="text-xs font-bold text-slate-800 truncate">John Doe</p>
+                            <p class="text-[10px] text-slate-400 truncate">john.doe@example.com</p>
                         </div>
                     </div>
                     <a href="index.php" class="w-full py-1.5 text-center text-xs text-slate-500 font-semibold hover:text-slate-800 flex items-center justify-center gap-1">

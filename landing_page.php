@@ -165,7 +165,7 @@
                             <!-- Top Bar inside app -->
                             <div class="flex justify-between items-center bg-white p-3.5 rounded-xl border border-slate-200/80 shadow-sm">
                                 <div>
-                                    <h2 class="text-sm font-bold text-slate-800">Welcome back, Anis!</h2>
+                                    <h2 class="text-sm font-bold text-slate-800">Welcome back, John!</h2>
                                     <p class="text-[11px] text-slate-500">Semester 2 2025/2026 • Active</p>
                                 </div>
                                 <span class="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 text-xs font-semibold">68% Completed</span>
