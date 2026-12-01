@@ -200,7 +200,8 @@ $courseFilterOptions = [];
 
 try {
     $stmt = $conn->prepare('
-        SELECT n."notificationID", n."notificationMessage", n."sentDate", n."notificationStatus", n."referenceType" 
+        SELECT n."notificationID", n."notificationMessage", n."sentDate", n."notificationStatus", n."referenceType", n."referenceID",
+               a."assignmentID" AS "linkedAssignmentID", e."examID" AS "linkedExamID"
         FROM "Notification" n
         LEFT JOIN "Assignment" a ON LOWER(TRIM(n."referenceType")) = \'assignment\' AND CAST(n."referenceID" AS INTEGER) = a."assignmentID"
         LEFT JOIN "Exam" e ON LOWER(TRIM(n."referenceType")) = \'exam\' AND CAST(n."referenceID" AS INTEGER) = e."examID"
@@ -270,6 +271,16 @@ try {
             $icon = 'ph-file-text';
             $actionUrl = $isOverdue ? 'assignments.php?filter=Past+Due' : 'assignments.php';
             $actionLabel = 'Open Assignments';
+        }
+
+        // Link straight to the specific assignment/exam (the page opens its folder, scrolls to it and highlights it).
+        // Uses the real linked record, not the message text, so e.g. an assignment named "Lab Test" opens Assignments.
+        if (!empty($r['linkedAssignmentID'])) {
+            $actionUrl = 'assignments.php?focus=' . (int)$r['linkedAssignmentID'];
+            $actionLabel = 'Open Assignment';
+        } elseif (!empty($r['linkedExamID'])) {
+            $actionUrl = 'exam.php?focus=' . (int)$r['linkedExamID'];
+            $actionLabel = 'Open Exam';
         }
 
         // Determine urgency color & semantic status label
