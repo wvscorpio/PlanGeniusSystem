@@ -127,6 +127,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
 
         $filePath = ($pdfFile !== '') ? __DIR__ . '/uploads/assignments/' . basename($pdfFile) : null;
 
+        // A PDF brief without a deadline: use today's date (Malaysian time) so it can still be saved.
+        // The page then opens the edit form so the student can set the real due date.
+        $dueDateMissing = false;
+        if ($dueDate === '' && $pdfFile !== '') {
+            $dueDate = (new DateTime('today', new DateTimeZone('Asia/Kuala_Lumpur')))->format('Y-m-d');
+            $dueDateMissing = true;
+        }
+
         // Cleanup helper to delete orphaned PDF on validation failure
         $cleanupPdf = function() use ($filePath) {
             if ($filePath && file_exists($filePath)) {
@@ -291,7 +299,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
                 // continue silently
             }
 
-            echo json_encode(['success' => true, 'assignmentID' => (int)$newAssignmentID]);
+            echo json_encode(['success' => true, 'assignmentID' => (int)$newAssignmentID, 'dueDateMissing' => $dueDateMissing]);
             exit;
         } catch (PDOException $e) {
             if ($conn->inTransaction()) { // <-- ADD THESE 3 LINES
@@ -2167,7 +2175,9 @@ try {
 
                 const extracted = data.extractedData || {};
                 const title = extracted.title || file.name.replace(/\.[^/.]+$/, "");
-                const dueDate = extracted.due_date || new Date().toISOString().split('T')[0];
+                // No deadline in the PDF: send it empty and the server uses today's Malaysian date
+                // (toISOString() gave the UTC date, which is still "yesterday" before 8 AM in Malaysia)
+                const dueDate = extracted.due_date || '';
                 const dueTime = extracted.due_time || '';
                 const type = extracted.assessment_type || 'Assignment';
                 const rawSubtasks = extracted.subtasks || extracted.sub_tasks || extracted.steps || data.subtasks || [];
@@ -2199,11 +2209,20 @@ try {
                 progressPercentText.textContent = '100%';
                 progressStatusText.textContent = 'Assessment successfully created!';
 
-                setTimeout(() => {
-                    showNotification('Assessment successfully created.', 'success');
-                    closeModal('addAssignmentModal');
-                    reloadAndFocus(saveData.assignmentID);
-                }, 900);
+                if (saveData.dueDateMissing) {
+                    // Open the edit form after reload so the student can set the real due date
+                    showNotification('No due date found in the PDF. It was set to today. Please set the real due date.', 'warning');
+                    setTimeout(() => {
+                        closeModal('addAssignmentModal');
+                        reloadAndFocus(saveData.assignmentID, { openEdit: true });
+                    }, 2200);
+                } else {
+                    setTimeout(() => {
+                        showNotification('Assessment successfully created.', 'success');
+                        closeModal('addAssignmentModal');
+                        reloadAndFocus(saveData.assignmentID);
+                    }, 900);
+                }
 
             } catch (err) {
                 console.error(err);
@@ -2368,11 +2387,22 @@ try {
         });
 
         document.addEventListener("DOMContentLoaded", function() {
+            const urlParams = new URLSearchParams(window.location.search);
+            const focusParam = urlParams.get('focus');
+            const openEditAfterFocus = urlParams.get('edit') === '1';
+
             // ?focus=<assignmentID> (from a notification or after saving) jumps to that assignment
             if (focusFromUrl('assignment-')) {
+                // ?edit=1: a PDF had no due date, so open the edit form to set it
+                if (openEditAfterFocus && typeof openEditAssignment === 'function') {
+                    setTimeout(() => {
+                        openEditAssignment(parseInt(focusParam, 10));
+                        const dateInput = document.getElementById('editDueDate');
+                        if (dateInput) dateInput.focus();
+                    }, 900);
+                }
                 return;
             }
-            const urlParams = new URLSearchParams(window.location.search);
             const filterParam = urlParams.get('filter');
             if (filterParam) {
                 triggerFilterByName(filterParam);
