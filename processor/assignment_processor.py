@@ -119,6 +119,7 @@ def extract_assignment_info(pdf_text):
         "display_date": "",
         "due_time": None,
         "course_code": None,
+        "course_codes": [],
         "assessment_type": "Assignment",
         "subtasks": [],
         "description": None,
@@ -137,9 +138,15 @@ def extract_assignment_info(pdf_text):
     elif "project" in lower_text:
         info["assessment_type"] = "Project"
 
-    course_match = re.search(r"\b([A-Z]{3,4}\s*\d{3,5})\b", full_text)
-    if course_match:
-        info["course_code"] = course_match.group(1).upper().replace(" ", "")
+    # All course codes in the brief, most mentioned first (a brief may also mention a prerequisite course).
+    # The page compares these with the course the student picked, to catch a PDF uploaded to the wrong course.
+    code_counts = {}
+    for code_match in re.finditer(r"\b([A-Z]{3,4}\s*\d{3,5})\b", full_text):
+        code = code_match.group(1).upper().replace(" ", "")
+        code_counts[code] = code_counts.get(code, 0) + 1
+    info["course_codes"] = sorted(code_counts, key=lambda c: -code_counts[c])  # stable: ties keep first-seen order
+    if info["course_codes"]:
+        info["course_code"] = info["course_codes"][0]
         info["confidence"] += 20
 
     title_patterns = (

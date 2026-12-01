@@ -2104,8 +2104,109 @@ try {
             }
         }
 
+        // --- PDF COURSE CHECK ---
+        // Compares the course codes found inside the PDF with the course the student picked.
+        // Returns the course ID to save under, or null if the student cancels.
+        function normalizeCourseCode(code) {
+            return String(code || '').toUpperCase().replace(/\s+/g, '');
+        }
+
+        function getStudentCourses() {
+            return Array.from(document.querySelectorAll('#pdfCourseSelect option'))
+                .filter(opt => opt.value)
+                .map(opt => {
+                    const [code, ...nameParts] = opt.textContent.split('—');
+                    return { id: opt.value, code: normalizeCourseCode(code), label: opt.textContent.trim(), name: nameParts.join('—').trim() };
+                });
+        }
+
+        async function confirmPdfCourse(extracted, selectedCourseID) {
+            const pdfCodes = (Array.isArray(extracted.course_codes) && extracted.course_codes.length
+                ? extracted.course_codes
+                : (extracted.course_code ? [extracted.course_code] : [])).map(normalizeCourseCode);
+
+            // Nothing to compare (no course code in the PDF): carry on
+            if (pdfCodes.length === 0) return selectedCourseID;
+
+            const courses = getStudentCourses();
+            const selected = courses.find(c => c.id === String(selectedCourseID));
+            if (!selected || pdfCodes.includes(selected.code)) return selectedCourseID;
+
+            // The PDF belongs to one of the student's other courses: offer to switch
+            const match = pdfCodes.map(code => courses.find(c => c.code === code)).find(Boolean);
+            if (match) {
+                const choice = await askCourseChoice(
+                    'This PDF looks like it belongs to another course',
+                    `The brief mentions <strong>${escapeHtml(match.label)}</strong>, but you chose <strong>${escapeHtml(selected.label)}</strong>.`,
+                    [
+                        { value: 'switch', text: `Switch to ${match.code}`, primary: true },
+                        { value: 'keep', text: `Keep ${selected.code}` },
+                        { value: 'cancel', text: 'Cancel' },
+                    ]
+                );
+                if (choice === 'switch') {
+                    document.getElementById('pdfCourseSelect').value = match.id;
+                    return match.id;
+                }
+                return choice === 'keep' ? selectedCourseID : null;
+            }
+
+            // The PDF mentions a course that is not in the student's semester
+            const choice = await askCourseChoice(
+                'Course in the PDF is not in your semester',
+                `The brief mentions <strong>${escapeHtml(pdfCodes[0])}</strong>, which is not one of your courses. You chose <strong>${escapeHtml(selected.label)}</strong>.`,
+                [
+                    { value: 'keep', text: `Upload to ${selected.code} anyway`, primary: true },
+                    { value: 'cancel', text: 'Cancel' },
+                ]
+            );
+            return choice === 'keep' ? selectedCourseID : null;
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = String(text);
+            return div.innerHTML;
+        }
+
+        /** Small choice dialog on top of the upload window. Resolves with the clicked button's value. */
+        function askCourseChoice(title, messageHtml, buttons) {
+            return new Promise(resolve => {
+                const overlay = document.createElement('div');
+                overlay.setAttribute('role', 'dialog');
+                overlay.setAttribute('aria-modal', 'true');
+                overlay.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center;z-index:10000;padding:16px;';
+
+                const box = document.createElement('div');
+                box.style.cssText = 'background:#fff;border-radius:16px;max-width:440px;width:100%;padding:24px;box-shadow:0 20px 50px rgba(0,0,0,.25);font-family:inherit;';
+                box.innerHTML =
+                    '<div style="display:flex;gap:12px;align-items:flex-start;margin-bottom:16px;">' +
+                        '<i class="ph-fill ph-warning" style="font-size:28px;color:#f59e0b;flex-shrink:0;"></i>' +
+                        '<div><h3 style="margin:0 0 6px;font-size:17px;color:#0f172a;">' + escapeHtml(title) + '</h3>' +
+                        '<p style="margin:0;font-size:14px;line-height:1.5;color:#475569;">' + messageHtml + '</p></div>' +
+                    '</div>';
+
+                const row = document.createElement('div');
+                row.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;';
+                buttons.forEach(btn => {
+                    const b = document.createElement('button');
+                    b.type = 'button';
+                    b.textContent = btn.text;
+                    b.style.cssText = btn.primary
+                        ? 'background:#4f46e5;color:#fff;border:none;border-radius:10px;padding:10px 16px;font-weight:600;cursor:pointer;'
+                        : 'background:#f1f5f9;color:#334155;border:none;border-radius:10px;padding:10px 16px;font-weight:600;cursor:pointer;';
+                    b.onclick = () => { overlay.remove(); resolve(btn.value); };
+                    row.appendChild(b);
+                });
+                box.appendChild(row);
+                overlay.appendChild(box);
+                document.body.appendChild(overlay);
+                row.querySelector('button').focus();
+            });
+        }
+
         async function processSelectedFile(file) {
-            const lockedCourseID = document.getElementById('pdfCourseSelect').value;
+            let lockedCourseID = document.getElementById('pdfCourseSelect').value;
             const errorBox = document.getElementById('uploadErrorBox');
             const errorMsg = document.getElementById('uploadErrorMsg');
             errorBox.style.display = 'none';
@@ -2156,6 +2257,13 @@ try {
                 progressPercentText.textContent = '50%';
 
                 await new Promise(r => setTimeout(r, 450));
+
+                // Check the PDF belongs to the chosen course before saving anything
+                const courseDecision = await confirmPdfCourse(data.extractedData || {}, lockedCourseID);
+                if (!courseDecision) {
+                    throw new Error('Upload cancelled. Choose the correct course, then upload the PDF again.');
+                }
+                lockedCourseID = courseDecision;
 
                 updateStepStatus('stepExtractItem', 'done');
                 currentStage = 'stepScheduleItem';
