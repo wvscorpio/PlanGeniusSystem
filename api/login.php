@@ -3,6 +3,7 @@
 header('Content-Type: application/json');
 
 include '../dbConn.php';
+require_once __DIR__ . '/../includes/LoginThrottle.php';
 
 // Allow only POST requests
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
@@ -32,6 +33,17 @@ if (empty($password)) {
 }
 
 try {
+    // Same wrong-password limit as the website login
+    $throttle = new LoginThrottle($conn);
+    $clientIp = LoginThrottle::clientIp();
+    $lockedFor = $throttle->secondsLocked($email, $clientIp);
+    if ($lockedFor > 0) {
+        http_response_code(429);
+        header('Retry-After: ' . $lockedFor);
+        echo json_encode(['error' => LoginThrottle::lockMessage($lockedFor)]);
+        exit;
+    }
+
     // Query database for student details
     $stmt = $conn->prepare('SELECT "studentID", "firstName", "lastName", "password" FROM "Student" WHERE "email" = :email LIMIT 1');
     $stmt->execute([':email' => $email]);
@@ -39,6 +51,7 @@ try {
 
     // Verify hashed password
     if ($user && password_verify($password, $user['password'])) {
+        $throttle->clear($email);
         $token = bin2hex(random_bytes(32));
         
         // Set expiry timestamp 7 days from now
@@ -66,12 +79,16 @@ try {
         exit;
     }
 
-    http_response_code(401);
-    echo json_encode(['error' => 'Email or password is incorrect.']);
+    $attemptsLeft = $throttle->recordFailure($email, $clientIp);
+    http_response_code($attemptsLeft === 0 ? 429 : 401);
+    echo json_encode(['error' => $attemptsLeft === 0
+        ? LoginThrottle::lockMessage(LoginThrottle::WINDOW_MINUTES * 60)
+        : 'Email or password is incorrect.']);
     exit;
 
 } catch (PDOException $e) {
+    error_log('PlanGenius API login error: ' . $e->getMessage());
     http_response_code(500);
-    echo json_encode(['error' => 'Login error: ' . $e->getMessage()]);
+    echo json_encode(['error' => 'Unable to log in right now. Please try again in a moment.']);
     exit;
 }
