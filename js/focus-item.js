@@ -16,13 +16,20 @@
         history.scrollRestoration = 'manual';
     }
 
-    /** Reload the page and show the given item (pass nothing to just reload at the top). */
-    window.reloadAndFocus = function (id) {
+    /**
+     * Reload the page and show the given item (pass nothing to just reload at the top).
+     * options.openEdit = true also opens that item's edit form after the jump.
+     */
+    window.reloadAndFocus = function (id, options) {
         const url = new URL(window.location.href);
         url.searchParams.delete('filter');
         url.searchParams.delete('focus');
+        url.searchParams.delete('edit');
         if (id) {
             url.searchParams.set('focus', String(id));
+            if (options && options.openEdit) {
+                url.searchParams.set('edit', '1');
+            }
         }
         window.location.href = url.toString();
     };
@@ -63,9 +70,10 @@
             return false;
         }
 
-        // Remove ?focus from the address bar so a manual refresh doesn't jump again
+        // Remove ?focus / ?edit from the address bar so a manual refresh doesn't jump again
         const url = new URL(window.location.href);
         url.searchParams.delete('focus');
+        url.searchParams.delete('edit');
         history.replaceState(null, '', url.toString());
 
         return window.focusOnItem(prefix + focusId);

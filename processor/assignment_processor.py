@@ -159,6 +159,18 @@ def extract_assignment_info(pdf_text):
         if info["title"]:
             break
 
+    # The title is the strongest clue for the type: a brief titled "... PROJECT ..." that
+    # mentions "test" somewhere in its text is still a Project, not a Test.
+    if info["title"]:
+        title_lower = info["title"].lower()
+        for keyword, type_name in (
+            ("project", "Project"), ("practical", "Lab"), ("lab", "Lab"),
+            ("quiz", "Quiz"), ("assignment", "Assignment"), ("midterm", "Test"), ("test", "Test"),
+        ):
+            if re.search(r"\b" + keyword + r"\b", title_lower):
+                info["assessment_type"] = type_name
+                break
+
     date_regex = (
         r"\b(\d{1,2}(?:st|nd|rd|th)?\s+(?:Jan|Feb|Mar|Mac|Apr|May|Mei|Jun|Jul|Aug|Ogos|Sep|Oct|Okt|Nov|Dec|Dis)[a-z]*\s+\d{4}|"
         r"\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})\b"
