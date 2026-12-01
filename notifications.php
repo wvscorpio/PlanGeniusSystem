@@ -77,6 +77,10 @@ if ($jsonData && isset($jsonData['action'])) {
     }
 }
 
+// Telegram Alerts card is shown only when the bot is set up (TELEGRAM_BOT_TOKEN / TELEGRAM_BOT_USERNAME)
+require_once __DIR__ . '/includes/TelegramService.php';
+$telegramConfigured = (new TelegramService($conn))->isConfigured();
+
 // -----------------------------------------------------------------------------
 // 1. Fetch User Preferences
 // -----------------------------------------------------------------------------
@@ -515,6 +519,42 @@ $studyTotal = count(array_filter($notifications, fn($n) => $n['category'] === 's
           <h3 style="margin-top:0; font-size:16px; font-weight:700; color:#0f172a; margin-bottom:14px;">Notification Settings</h3>
           <p class="notif-settings-subtitle">Customize automated reminders and email alert delivery</p>
 
+          <?php if ($telegramConfigured): ?>
+          <!-- Telegram Alerts: instant phone notifications through the PlanGenius Telegram bot -->
+          <div id="telegramCard" style="border:1px solid #e2e8f0; border-radius:14px; padding:14px 16px; margin-bottom:16px; background:#f8fafc;">
+            <div style="display:flex; align-items:center; gap:10px; margin-bottom:8px;">
+              <span style="width:34px; height:34px; border-radius:10px; background:#e0f2fe; color:#0284c7; display:flex; align-items:center; justify-content:center; font-size:20px; flex-shrink:0;">
+                <i class="ph-fill ph-telegram-logo"></i>
+              </span>
+              <div style="flex:1; min-width:0;">
+                <div class="toggle-label">Telegram Alerts</div>
+                <div class="timing-info" id="telegramStatusText">Instant reminders on your phone</div>
+              </div>
+              <label class="notif-switch" id="telegramToggleWrap" style="display:none;" title="Turn Telegram reminders on or off">
+                <input type="checkbox" id="telegramEnabled" onchange="toggleTelegram(this.checked)">
+                <span class="notif-slider"></span>
+              </label>
+            </div>
+            <div id="telegramActions" style="display:flex; flex-wrap:wrap; gap:8px;">
+              <button type="button" id="telegramConnectBtn" onclick="connectTelegram()"
+                      style="background:#0284c7; color:#fff; border:none; border-radius:10px; padding:9px 14px; font-weight:600; font-size:13px; cursor:pointer; display:inline-flex; align-items:center; gap:6px;">
+                <i class="ph-bold ph-link"></i> Connect Telegram
+              </button>
+              <button type="button" id="telegramTestBtn" onclick="testTelegram()" style="display:none; background:#e0f2fe; color:#0369a1; border:none; border-radius:10px; padding:9px 14px; font-weight:600; font-size:13px; cursor:pointer;">
+                Send test message
+              </button>
+              <button type="button" id="telegramDisconnectBtn" onclick="disconnectTelegram()" style="display:none; background:#f1f5f9; color:#475569; border:none; border-radius:10px; padding:9px 14px; font-weight:600; font-size:13px; cursor:pointer;">
+                Disconnect
+              </button>
+            </div>
+            <div id="telegramWaiting" style="display:none; margin-top:10px; font-size:13px; color:#475569; line-height:1.5;">
+              <i class="ph ph-hourglass-medium"></i>
+              Telegram opened in a new tab. Press <strong>Start</strong> in the PlanGenius bot chat, then come back here.
+              <a href="#" id="telegramOpenAgain" target="_blank" rel="noopener" style="color:#0284c7; font-weight:600;">Open Telegram again</a>
+            </div>
+          </div>
+          <?php endif; ?>
+
           <form id="settingsForm" method="post" onsubmit="handleSavePreferences(event)">
             <div class="toggle-row">
               <div>
@@ -617,6 +657,98 @@ $studyTotal = count(array_filter($notifications, fn($n) => $n['category'] === 's
   </div>
 
   <script>
+    // --- TELEGRAM ALERTS ---
+    let telegramPollTimer = null;
+
+    async function telegramRequest(action, extra = {}) {
+      const res = await fetch('telegram_link.php', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, ...extra })
+      });
+      return res.json();
+    }
+
+    function renderTelegram(state) {
+      const card = document.getElementById('telegramCard');
+      if (!card || !state || state.configured === false) return;
+
+      const linked = !!state.linked;
+      const statusText = document.getElementById('telegramStatusText');
+      statusText.textContent = linked
+        ? 'Connected' + (state.username ? ' as @' + state.username : '') + (state.enabled ? '' : ' (turned off)')
+        : 'Instant reminders on your phone';
+      statusText.style.color = linked ? (state.enabled ? '#16a34a' : '#64748b') : '';
+
+      document.getElementById('telegramToggleWrap').style.display = linked ? '' : 'none';
+      document.getElementById('telegramEnabled').checked = linked && !!state.enabled;
+      document.getElementById('telegramConnectBtn').style.display = linked ? 'none' : '';
+      document.getElementById('telegramTestBtn').style.display = linked ? '' : 'none';
+      document.getElementById('telegramDisconnectBtn').style.display = linked ? '' : 'none';
+      if (linked) stopTelegramWaiting();
+    }
+
+    function stopTelegramWaiting() {
+      clearInterval(telegramPollTimer);
+      telegramPollTimer = null;
+      const waiting = document.getElementById('telegramWaiting');
+      if (waiting) waiting.style.display = 'none';
+    }
+
+    async function connectTelegram() {
+      // Open the tab right away (browsers block pop-ups opened after waiting for the server)
+      const tab = window.open('about:blank', '_blank');
+      try {
+        const state = await telegramRequest('start');
+        if (!state.success || !state.link) throw new Error(state.error || 'Could not start the Telegram connection.');
+
+        if (tab) tab.location.href = state.link; else window.open(state.link, '_blank');
+        document.getElementById('telegramOpenAgain').href = state.link;
+        document.getElementById('telegramWaiting').style.display = 'block';
+
+        // Check every 3 seconds (for up to 5 minutes) whether Start was pressed
+        let tries = 0;
+        clearInterval(telegramPollTimer);
+        telegramPollTimer = setInterval(async () => {
+          tries++;
+          try {
+            const s = await telegramRequest('check');
+            if (s.linked) {
+              renderTelegram(s);
+              showNotification('Telegram connected! Reminders will now pop up on your phone.', 'success');
+            }
+          } catch (e) { /* try again next time */ }
+          if (tries >= 100) stopTelegramWaiting();
+        }, 3000);
+      } catch (err) {
+        if (tab) tab.close();
+        showNotification(err.message, 'error');
+      }
+    }
+
+    async function testTelegram() {
+      const r = await telegramRequest('test');
+      showNotification(r.success ? 'Test message sent. Check Telegram on your phone.' : (r.error || 'Could not send the test message.'), r.success ? 'success' : 'error');
+    }
+
+    async function toggleTelegram(enabled) {
+      const s = await telegramRequest('toggle', { enabled });
+      renderTelegram(s);
+      showNotification(enabled ? 'Telegram reminders turned on.' : 'Telegram reminders turned off.', 'success');
+    }
+
+    async function disconnectTelegram() {
+      if (!confirm('Disconnect Telegram? You will stop getting reminders there.')) return;
+      renderTelegram(await telegramRequest('disconnect'));
+      showNotification('Telegram disconnected.', 'success');
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+      if (document.getElementById('telegramCard')) {
+        telegramRequest('status').then(renderTelegram).catch(() => {});
+      }
+    });
+
     let activePillFilter = 'all';
 
     function setCategoryPill(type, btn) {

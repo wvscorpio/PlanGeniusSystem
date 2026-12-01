@@ -4,6 +4,7 @@ set_time_limit(120);
 
 require_once __DIR__ . '/dbConn.php';
 require_once __DIR__ . '/email/EmailService.php';
+require_once __DIR__ . '/includes/TelegramService.php';
 
 /**
  * Single authoritative implementation of PlanGenius notification business rules.
@@ -22,16 +23,25 @@ final class NotificationChecker
     private DateTimeImmutable $now;
     private array $settingsCache = [];
     private ?EmailService $emailService = null;
+    private TelegramService $telegram;
 
     public function __construct(private PDO $conn)
     {
         $this->timezone = new DateTimeZone('Asia/Kuala_Lumpur');
         $this->now = new DateTimeImmutable('now', $this->timezone);
+        $this->telegram = new TelegramService($conn);
     }
 
     public function run(?int $studentID = null): array
     {
         $results = ['sent' => 0, 'skipped' => 0, 'failed' => 0, 'errors' => []];
+
+        // Finish any Telegram connections whose page was closed before they completed
+        try {
+            $this->telegram->processUpdates();
+        } catch (Throwable $e) {
+            error_log('PlanGenius telegram updates failed: ' . $e->getMessage());
+        }
 
         $assignments = $this->fetchAssignments($studentID);
         foreach ($assignments as $item) {
@@ -56,7 +66,7 @@ final class NotificationChecker
     private function processDateReminder(array $item, string $category, array &$results): void
     {
         $settingKey = $category === 'exam' ? 'examReminders' : 'assignmentReminders';
-        if (!$this->emailEnabled((int)$item['studentID'], $settingKey)) {
+        if (!$this->reminderEnabled((int)$item['studentID'], $settingKey)) {
             $results['skipped']++;
             return;
         }
@@ -66,7 +76,7 @@ final class NotificationChecker
         
         // 1. Handle Overdue Items
         if ($daysRemaining < 0) {
-            if (!$this->emailEnabled((int)$item['studentID'], 'overdueReminders')) return;
+            if (!$this->reminderEnabled((int)$item['studentID'], 'overdueReminders')) return;
             $overdueDays = abs($daysRemaining);
             $item['timeLeft'] = 'Overdue by ' . $overdueDays . ' day' . ($overdueDays === 1 ? '' : 's');
             $item['time'] = $item['time'] ?: 'TBA';
@@ -105,7 +115,7 @@ final class NotificationChecker
     private function processTimeReminder(array $item, string $notificationType, int $minutes, array &$results): void
     {
         $settingKey = ($notificationType === 'study_session_30_minutes') ? 'studySessionReminders' : 'assignmentSubmissionAlert';
-        if (!$this->emailEnabled((int)$item['studentID'], $settingKey)) {
+        if (!$this->reminderEnabled((int)$item['studentID'], $settingKey)) {
             $results['skipped']++;
             return;
         }
@@ -148,23 +158,46 @@ final class NotificationChecker
             return;
         }
 
-        $this->emailService ??= new EmailService();
-        $sent = $this->emailService->sendReminder(
-            (string)$item['email'],
-            trim((string)$item['firstName'] . ' ' . (string)$item['lastName']),
-            $subject,
-            (string)$item['type'],
-            $item,
-            (string)($item['timeLeft'] ?? '')
-        );
+        $studentID = (int)$item['studentID'];
+        $useEmail = $this->emailChannelOn($studentID);
+        $telegramChat = $this->telegramChatFor($studentID);
 
+        // Student turned off email and has no Telegram connected: nothing to send
+        if (!$useEmail && $telegramChat === null) {
+            $results['skipped']++;
+            return;
+        }
+
+        $sent = false;
+
+        if ($useEmail) {
+            $this->emailService ??= new EmailService();
+            $emailSent = $this->emailService->sendReminder(
+                (string)$item['email'],
+                trim((string)$item['firstName'] . ' ' . (string)$item['lastName']),
+                $subject,
+                (string)$item['type'],
+                $item,
+                (string)($item['timeLeft'] ?? '')
+            );
+            $sent = $emailSent;
+            if (!$emailSent) {
+                $this->addError($results, 'Email failed: ' . $this->emailService->lastError());
+            }
+        }
+
+        if ($telegramChat !== null) {
+            $message = TelegramService::reminderText($subject, $item, (string)($item['timeLeft'] ?? ''), $this->linkFor($item));
+            if ($this->telegram->sendMessage($telegramChat, $message)) {
+                $sent = true;
+            } else {
+                $this->addError($results, $this->telegram->lastError());
+            }
+        }
+
+        // Recorded as sent when at least one channel (email or Telegram) delivered it
         if (!$sent) {
             $results['failed']++;
-            // Show the reason, so a scheduler test run explains the failure (listed once if repeated)
-            $reason = 'Email failed: ' . $this->emailService->lastError();
-            if (!in_array($reason, $results['errors'], true)) {
-                $results['errors'][] = $reason;
-            }
             return;
         }
 
@@ -280,7 +313,7 @@ final class NotificationChecker
         return (bool)$stmt->fetchColumn();
     }
 
-    private function emailEnabled(int $studentID, string $setting): bool
+    private function reminderEnabled(int $studentID, string $setting): bool
     {
         if (!isset($this->settingsCache[$studentID])) {
             $stmt = $this->conn->prepare('SELECT * FROM "NotificationSetting" WHERE "studentID" = :studentID LIMIT 1');
@@ -299,10 +332,8 @@ final class NotificationChecker
 
         $userSettings = $this->settingsCache[$studentID];
 
-        // Global master toggle check
-        if (empty($userSettings['emailReminders'])) {
-            return false;
-        }
+        // Note: the "Email Alerts" switch (emailReminders) only turns off email now, not
+        // Telegram, so it is checked in emailChannelOn() instead of here.
 
         // Map alternate key conventions safely
         $keyMap = [
@@ -316,6 +347,55 @@ final class NotificationChecker
 
         $targetKey = $keyMap[$setting] ?? $setting;
         return !empty($userSettings[$targetKey]);
+    }
+
+    /** "Email Alerts" switch in Notification Settings. */
+    private function emailChannelOn(int $studentID): bool
+    {
+        $this->reminderEnabled($studentID, 'emailReminders'); // loads the settings cache
+        return !empty($this->settingsCache[$studentID]['emailReminders']);
+    }
+
+    /** Telegram chat for this student, or null when Telegram is not set up, not connected, or turned off. */
+    private function telegramChatFor(int $studentID): ?string
+    {
+        if (!$this->telegram->isConfigured()) {
+            return null;
+        }
+        try {
+            return $this->telegram->chatIdFor($studentID);
+        } catch (Throwable $e) {
+            error_log('PlanGenius telegram lookup failed: ' . $e->getMessage());
+            return null;
+        }
+    }
+
+    /** Link to the item in PlanGenius, used in Telegram messages. */
+    private function linkFor(array $item): ?string
+    {
+        $base = rtrim((string)($_ENV['APP_URL'] ?? getenv('APP_URL') ?: ''), '/');
+        if ($base === '' && !empty($_SERVER['HTTP_HOST'])) {
+            $base = 'https://' . $_SERVER['HTTP_HOST'];
+        }
+        if ($base === '') {
+            return null;
+        }
+
+        $ref = strtolower((string)($item['referenceType'] ?? ''));
+        $id = (int)($item['referenceID'] ?? 0);
+        return match ($ref) {
+            'assignment' => $base . '/assignments.php?focus=' . $id,
+            'exam' => $base . '/exam.php?focus=' . $id,
+            default => $base . '/schedule.php',
+        };
+    }
+
+    /** Add an error to the run result once (the same reason usually repeats for every item). */
+    private function addError(array &$results, string $reason): void
+    {
+        if ($reason !== '' && !in_array($reason, $results['errors'], true)) {
+            $results['errors'][] = $reason;
+        }
     }
 
     private function dayLabel(int $days): string
