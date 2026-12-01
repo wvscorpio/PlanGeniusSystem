@@ -176,7 +176,9 @@ final class TelegramService
                 if ($row !== false) {
                     $linked++;
                     $this->sendMessage($chatId, "✅ <b>Connected to PlanGenius!</b>\n\nYou'll get your assignment, exam and study reminders here.\nSend /stop any time to disconnect.");
-                } else {
+                } elseif (!$this->chatIsLinked($chatId)) {
+                    // Only say "expired" if this chat is not connected. (Two checks can read the same
+                    // Start message at once; the first connects it, and the second must stay quiet.)
                     $this->sendMessage($chatId, "⌛ This link has expired. In PlanGenius, open <b>Notifications → Connect Telegram</b> and try again.");
                 }
             } elseif ($text === '/start') {
@@ -199,6 +201,14 @@ final class TelegramService
     }
 
     // ---------------------------------------------------------------- internals
+
+    private function chatIsLinked(string $chatId): bool
+    {
+        return (bool)$this->query(
+            'SELECT 1 FROM ' . self::TABLE . ' WHERE chat_id = :chat LIMIT 1',
+            [':chat' => $chatId]
+        )->fetchColumn();
+    }
 
     /** Call the Telegram Bot API. Returns the "result" value, or null on failure. */
     private function api(string $method, array $params): mixed

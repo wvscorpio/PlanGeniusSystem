@@ -647,47 +647,16 @@ class ScheduleManager
         DateTime $today,
         int $daysRemaining
     ): void {
-        $settings = $this->getUserSettings($studentID);
+        // Deadline reminders ("due in X days", "due TODAY", "OVERDUE") are created only by
+        // notification_checker.php (every 10 minutes), which also sends them by email and Telegram.
+        // Creating them here as well showed every reminder twice on the Notifications page.
+        // Here we only clear reminders scheduled for the future, because the dates may have changed.
         $this->removeFutureNotificationsForReference($studentID, $referenceID, $referenceType);
-
-        $isExam = strtolower($referenceType) === 'exam';
-        if ($isExam && !$settings['exam_reminders']) return;
-        if (!$isExam && !$settings['assignment_reminders']) return;
-
-        $daysList = $isExam ? $settings['exam_reminder_days'] : $settings['assignment_reminder_days'];
-        $details = $this->getTaskDetails($referenceID, $referenceType);
-        $courseCode = !empty($details['courseCode']) ? $details['courseCode'] : 'GENERAL';
-        $title = $details['title'] ?? $referenceType;
-
-        foreach ($daysList as $d) {
-            if ($daysRemaining === $d) {
-                $time = self::nowUtc()->format('Y-m-d H:i:s');
-                $deadlineText = TaskTypeHelper::getDeadlineNotification($taskType, $d);
-                $msg = sprintf('[%s] %s: %s', $courseCode, $title, $deadlineText);
-                $this->createNotification($studentID, $msg, $time, $referenceID, $referenceType, 'Reminder', new DateTime($time, new DateTimeZone('UTC')));
-            }
-        }
-
-        if ($daysRemaining === 0) {
-            $time = self::nowUtc()->format('Y-m-d H:i:s');
-            $msg = sprintf('[%s] %s is due TODAY!', $courseCode, $title);
-            $this->createNotification($studentID, $msg, $time, $referenceID, $referenceType, 'DueToday', new DateTime($time, new DateTimeZone('UTC')));
-        }
     }
 
     private function createOverdueNotification(int $studentID, int $referenceID, string $referenceType, string $taskType): void
     {
-        $settings = $this->getUserSettings($studentID);
-        if (!$settings['overdue_reminders']) return;
-
-        $details = $this->getTaskDetails($referenceID, $referenceType);
-        $courseCode = $details['courseCode'] ?? 'COURSE';
-        $title = $details['title'] ?? $referenceType;
-        $normalizedType = TaskTypeHelper::normalizeType($taskType);
-
-        $time = self::nowUtc()->format('Y-m-d H:i:s');
-        $msg = sprintf('[%s] OVERDUE (%s): %s was due on %s', $courseCode, $normalizedType, $title, $details['dueDate'] ?? 'earlier');
-        $this->createNotification($studentID, $msg, $time, $referenceID, $referenceType, 'Overdue', new DateTime($time, new DateTimeZone('UTC')));
+        // Overdue notices are created by notification_checker.php (see syncNotifications above).
     }
 
     public function getTaskDetails(int $referenceID, string $referenceType): array
@@ -736,74 +705,6 @@ class ScheduleManager
             return [];
         } catch (Exception $e) {
             return [];
-        }
-    }
-
-    private function notificationExists(int $studentID, int $referenceID, string $referenceType, string $notificationType): bool
-    {
-        try {
-            $stmt = $this->conn->prepare('
-                SELECT 1 FROM "Notification" 
-                WHERE "studentID" = :student_id
-                  AND "referenceID" = :reference_id
-                  AND "referenceType" = :reference_type
-                  AND "notificationType" = :notification_type
-                LIMIT 1
-            ');
-            $stmt->execute([
-                ':student_id' => $studentID,
-                ':reference_id' => $referenceID,
-                ':reference_type' => $referenceType,
-                ':notification_type' => $notificationType,
-            ]);
-            return (bool)$stmt->fetchColumn();
-        } catch (Exception $e) {
-            return false;
-        }
-    }
-
-    /**
-     * Notification times are always saved in UTC (like CURRENT_TIMESTAMP in the database).
-     * notifications.php converts them to Malaysian time for display.
-     * Using plain "new DateTime()" here was wrong: pages that set Asia/Kuala_Lumpur as the
-     * default timezone (e.g. assignments.php) saved Malaysian time, which then showed 8 hours ahead.
-     */
-    private static function nowUtc(): DateTime
-    {
-        return new DateTime('now', new DateTimeZone('UTC'));
-    }
-
-    private function createNotification(
-        int $studentID,
-        string $message,
-        string $sentDate,
-        int $referenceID,
-        string $referenceType,
-        string $notificationType,
-        DateTime $triggerDate
-    ) {
-        try {
-            if ($this->notificationExists($studentID, $referenceID, $referenceType, $notificationType)) return false;
-
-            $stmt = $this->conn->prepare('
-                INSERT INTO "Notification"
-                    ("studentID", "notificationMessage", "notificationStatus", "sentDate", "referenceID", "referenceType", "notificationType", "triggerDate")
-                VALUES
-                    (:student_id, :message, \'Unread\', :sent_date, :reference_id, :reference_type, :notification_type, :trigger_date)
-            ');
-            $stmt->execute([
-                ':student_id'        => $studentID,
-                ':message'           => $message,
-                ':sent_date'         => $sentDate,
-                ':reference_id'      => $referenceID,
-                ':reference_type'    => $referenceType,
-                ':notification_type' => $notificationType,
-                ':trigger_date'      => $triggerDate->format('Y-m-d H:i:s')
-            ]);
-
-            return $this->conn->lastInsertId();
-        } catch (Exception $e) {
-            return false;
         }
     }
 
