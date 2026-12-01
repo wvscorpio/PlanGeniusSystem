@@ -38,6 +38,10 @@ RUN mkdir -p /var/www/html/uploads/assignments /var/www/html/uploads/exams /var/
 COPY docker/apache-security.conf /etc/apache2/conf-available/plangenius-security.conf
 RUN a2enconf plangenius-security
 
+# Production error handling: never show PHP errors to visitors, send them to Render's Logs tab
+RUN printf 'display_errors = Off\ndisplay_startup_errors = Off\nlog_errors = On\nerror_log = /dev/stderr\nerror_reporting = E_ALL & ~E_DEPRECATED\n' \
+    > "$PHP_INI_DIR/conf.d/zz-plangenius-errors.ini"
+
 # Configure Apache to listen on Render's dynamic PORT (defaults to 10000)
 CMD sed -i "s/80/${PORT:-10000}/g" /etc/apache2/sites-available/000-default.conf /etc/apache2/ports.conf \
     && apache2-foreground
