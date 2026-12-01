@@ -186,6 +186,7 @@ try {
             'type' => 'study_session',
             'categoryKey' => $isAssignment ? 'ASG' : 'STD',
             'referenceType' => $isAssignment ? 'Assignment' : 'Exam',
+            'referenceID' => (int)($s['referenceID'] ?? 0), // the assignment/exam this session is for
             'title' => $taskTitle,
             'activityLabel' => $activityLabel,
             'courseCode' => $s['courseCode'],
@@ -780,7 +781,9 @@ $eventsJson = json_encode($events);
                 : 'Unassigned Course';
 
             const isAssignmentRelated = (ev.type === 'assignment' || (ev.type === 'study_session' && ev.referenceType === 'Assignment'));
-            const targetUrl = isAssignmentRelated ? 'assignments.php' : 'exam.php';
+            // Open the specific assignment/exam (its course folder opens, it scrolls into view and is highlighted)
+            const targetID = parseInt(ev.type === 'study_session' ? ev.referenceID : ev.id, 10);
+            const targetUrl = (isAssignmentRelated ? 'assignments.php' : 'exam.php') + (targetID > 0 ? '?focus=' + targetID : '');
             const targetBtnText = isAssignmentRelated ? 'Open in Assignments' : 'Open in Exams';
 
             if (ev.type === 'study_session') {
