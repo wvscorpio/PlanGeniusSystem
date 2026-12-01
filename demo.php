@@ -200,7 +200,7 @@
                     <!-- FULL VISUAL SCREENSHOT CONTAINER -->
                     <div class="space-y-6">
                         <div class="bg-white p-3 sm:p-4 rounded-2xl border border-slate-200/90 shadow-sm overflow-hidden flex justify-center items-center">
-                            <img id="screenshotImg" src="input_file_0.png" alt="PlanGenius Visual Screenshot" class="w-full h-auto max-h-[640px] object-contain rounded-xl border border-slate-100 shadow-inner transition-opacity duration-200">
+                            <img id="screenshotImg" src="demo/dashboard.png" alt="PlanGenius Visual Screenshot" class="w-full h-auto max-h-[640px] object-contain rounded-xl border border-slate-100 shadow-inner transition-opacity duration-200">
                         </div>
 
                         <!-- EXPLANATION CARD -->
