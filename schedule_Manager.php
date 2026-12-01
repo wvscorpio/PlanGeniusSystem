@@ -140,36 +140,24 @@ class ScheduleManager
     {
         $defaultStudyTime = '19:00:00'; // Fallback default: 7:00 PM
 
+        // Only "Student"."preferredStudyTime" exists. The old query also asked for a
+        // "preferred_study_time" column, which does not exist: the error was ignored here, but inside
+        // a transaction (saving final exams from a timetable PDF) it aborted the whole transaction,
+        // so no study sessions were created for final exams.
         try {
             $stmt = $this->conn->prepare('
-                SELECT COALESCE(NULLIF("preferredStudyTime"::text, \'\'), NULLIF("preferred_study_time"::text, \'\')) 
-                FROM "Student" 
-                WHERE "studentID" = :student_id 
+                SELECT NULLIF("preferredStudyTime"::text, \'\')
+                FROM "Student"
+                WHERE "studentID" = :student_id
                 LIMIT 1
             ');
             $stmt->execute([':student_id' => $studentID]);
             $val = $stmt->fetchColumn();
-            if ($val !== false && !empty(trim((string)$val))) {
+            if ($val !== false && $val !== null && trim((string)$val) !== '') {
                 return date('H:i:s', strtotime((string)$val));
             }
         } catch (Exception $e) {
-            // Ignore missing column or table exceptions
-        }
-
-        try {
-            $stmt = $this->conn->prepare('
-                SELECT COALESCE(NULLIF("preferredStudyTime"::text, \'\'), NULLIF("preferred_study_time"::text, \'\')) 
-                FROM "NotificationSetting" 
-                WHERE "studentID" = :student_id 
-                LIMIT 1
-            ');
-            $stmt->execute([':student_id' => $studentID]);
-            $val = $stmt->fetchColumn();
-            if ($val !== false && !empty(trim((string)$val))) {
-                return date('H:i:s', strtotime((string)$val));
-            }
-        } catch (Exception $e) {
-            // Ignore missing column or table exceptions
+            error_log('PlanGenius getPreferredStudyTime: ' . $e->getMessage());
         }
 
         $settingsFile = __DIR__ . DIRECTORY_SEPARATOR . 'data' . DIRECTORY_SEPARATOR . 'notification_settings.json';
