@@ -21,8 +21,13 @@ $user = $_ENV['DB_USER'];
 $password = $_ENV['DB_PASSWORD'];
 
 try {
-  $conn = new PDO("pgsql:host=$host;port=$port;dbname=$dbname;sslmode=require", $user, $password);
-  $conn->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+  if (function_exists('plangenius_db')) {
+    // On Render: reuse the connection already opened for the login session store (includes/session_bootstrap.php)
+    $conn = plangenius_db();
+  } else {
+    $conn = new PDO("pgsql:host=$host;port=$port;dbname=$dbname;sslmode=require", $user, $password);
+    $conn->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+  }
 } catch (PDOException $e) {
   error_log("PlanGenius DB connection failed: " . $e->getMessage());
   http_response_code(503);

@@ -3,6 +3,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Header - PlanGenius</title>
     <link rel="stylesheet" href="/css/style.css">
+    <!-- Sends the student to the login page with a clear message if their login expires -->
+    <script src="/js/session-guard.js"></script>
 </head>
 
 <?php
