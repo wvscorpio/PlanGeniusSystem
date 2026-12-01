@@ -153,18 +153,27 @@ final class NotificationChecker
 
     private function deliver(array $item, string $notificationType, string $subject, array &$results): void
     {
-        if ($this->notificationExists((int)$item['studentID'], (int)$item['referenceID'], (string)$item['referenceType'], $notificationType)) {
+        $studentID = (int)$item['studentID'];
+
+        // The reminder's memory includes its date ("assignment_due_today:2026-12-20"), so if the student
+        // changes the due date, reminders are sent again for the new date. Older records were saved
+        // without the date; they still count, so nothing already sent is sent twice.
+        $dateTag = substr((string)(($item['eventAt'] ?? '') ?: ($item['dueDate'] ?? '')), 0, 16);
+        $memoryKey = substr($notificationType . ($dateTag !== '' ? ':' . $dateTag : ''), 0, 50);
+
+        if ($this->notificationExists($studentID, (int)$item['referenceID'], (string)$item['referenceType'], [$memoryKey, $notificationType])) {
             $results['skipped']++;
             return;
         }
 
-        $studentID = (int)$item['studentID'];
         $useEmail = $this->emailChannelOn($studentID);
         $telegramChat = $this->telegramChatFor($studentID);
 
-        // Student turned off email and has no Telegram connected: nothing to send
+        // Email off and no Telegram: still show the reminder on the Notifications page
         if (!$useEmail && $telegramChat === null) {
-            $results['skipped']++;
+            if ($this->recordNotification($item, $memoryKey, $subject, $results)) {
+                $results['in_app_only'] = ($results['in_app_only'] ?? 0) + 1;
+            }
             return;
         }
 
@@ -195,49 +204,40 @@ final class NotificationChecker
             }
         }
 
-        // Recorded as sent when at least one channel (email or Telegram) delivered it
+        // Recorded once at least one channel (email or Telegram) delivered it; otherwise retried next run
         if (!$sent) {
             $results['failed']++;
             return;
         }
 
+        if ($this->recordNotification($item, $memoryKey, $subject, $results)) {
+            $results['sent']++;
+        }
+    }
+
+    /** Save the reminder to the Notifications page (this is also the "already sent" memory). */
+    private function recordNotification(array $item, string $memoryKey, string $subject, array &$results): bool
+    {
         try {
-
-            $utcNow = new DateTime('now', new DateTimeZone('UTC'));
-            $sentDateUtc = $utcNow->format('Y-m-d H:i:s');
-
-            /*$stmt = $this->conn->prepare('INSERT INTO "Notification"
-                ("studentID", "notificationMessage", "notificationStatus", "sentDate", "referenceID", "referenceType", "notificationType", "triggerDate")
-                VALUES (:studentID, :message, \'Unread\', :sentDate, :referenceID, :referenceType, :notificationType, :triggerDate)');
-
-            $stmt->execute([
-                ':studentID'        => $item['studentID'],
-                ':message'          => $subject,
-                ':sentDate'         => $this->now->format('Y-m-d H:i:s'), // Waktu tempatan Malaysia
-                ':referenceID'      => $item['referenceID'],
-                ':referenceType'    => $item['referenceType'],
-                ':notificationType' => $notificationType,
-                ':triggerDate'      => $this->now->format('Y-m-d H:i:s'),
-            ]);*/
-
+            $sentDateUtc = (new DateTime('now', new DateTimeZone('UTC')))->format('Y-m-d H:i:s');
             $stmt = $this->conn->prepare('INSERT INTO "Notification"
                 ("studentID", "notificationMessage", "notificationStatus", "sentDate", "referenceID", "referenceType", "notificationType", "triggerDate")
                 VALUES (:studentID, :message, \'Unread\', :sentDate, :referenceID, :referenceType, :notificationType, :triggerDate)');
-
             $stmt->execute([
                 ':studentID'        => $item['studentID'],
                 ':message'          => $subject,
                 ':sentDate'         => $sentDateUtc,
                 ':referenceID'      => $item['referenceID'],
                 ':referenceType'    => $item['referenceType'],
-                ':notificationType' => $notificationType,
+                ':notificationType' => $memoryKey,
                 ':triggerDate'      => $sentDateUtc,
             ]);
-            $results['sent']++;
+            return true;
         } catch (Throwable $exception) {
             $results['failed']++;
-            $results['errors'][] = 'Email sent but notification record failed for ' . $notificationType . ': ' . $exception->getMessage();
-            error_log(end($results['errors']));
+            $this->addError($results, 'Notification record failed for ' . $memoryKey . ': ' . $exception->getMessage());
+            error_log('PlanGenius notification record failed: ' . $exception->getMessage());
+            return false;
         }
     }
 
@@ -306,10 +306,20 @@ final class NotificationChecker
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
 
-    private function notificationExists(int $studentID, int $referenceID, string $referenceType, string $notificationType): bool
+    /** @param string[] $notificationTypes any of these keys counts as "already sent" */
+    private function notificationExists(int $studentID, int $referenceID, string $referenceType, array $notificationTypes): bool
     {
-        $stmt = $this->conn->prepare('SELECT 1 FROM "Notification" WHERE "studentID" = :studentID AND "referenceID" = :referenceID AND "referenceType" = :referenceType AND "notificationType" = :notificationType LIMIT 1');
-        $stmt->execute(compact('studentID', 'referenceID', 'referenceType', 'notificationType'));
+        $stmt = $this->conn->prepare('SELECT 1 FROM "Notification"
+            WHERE "studentID" = :studentID AND "referenceID" = :referenceID AND "referenceType" = :referenceType
+              AND "notificationType" IN (:typeA, :typeB)
+            LIMIT 1');
+        $stmt->execute([
+            ':studentID' => $studentID,
+            ':referenceID' => $referenceID,
+            ':referenceType' => $referenceType,
+            ':typeA' => $notificationTypes[0],
+            ':typeB' => $notificationTypes[1] ?? $notificationTypes[0],
+        ]);
         return (bool)$stmt->fetchColumn();
     }
 
