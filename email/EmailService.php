@@ -95,25 +95,40 @@ final class EmailService
             'MAILTRAP_PASSWORD', 'MAIL_FROM_ADDRESS', 'MAIL_FROM_NAME',
         ];
 
+        $config = [];
         foreach ($requiredVariables as $variable) {
-            if (!isset($_ENV[$variable]) || $_ENV[$variable] === '') {
+            $config[$variable] = self::env($variable);
+            if ($config[$variable] === '') {
                 throw new RuntimeException('Missing email configuration: ' . $variable);
             }
         }
 
+        // "ssl" = implicit TLS (port 465); anything else = STARTTLS (ports 587 / 2525)
+        $encryption = strtolower(self::env('MAILTRAP_ENCRYPTION'));
+
         $mail = new PHPMailer(true);
         $mail->isSMTP();
-        $mail->Host = $_ENV['MAILTRAP_HOST'];
+        $mail->Host = $config['MAILTRAP_HOST'];
         $mail->SMTPAuth = true;
-        $mail->Username = $_ENV['MAILTRAP_USERNAME'];
-        $mail->Password = $_ENV['MAILTRAP_PASSWORD'];
-        $mail->Port = (int)$_ENV['MAILTRAP_PORT'];
-        $mail->SMTPSecure = $_ENV['MAILTRAP_ENCRYPTION'] ?? PHPMailer::ENCRYPTION_STARTTLS;
+        $mail->Username = $config['MAILTRAP_USERNAME'];
+        $mail->Password = $config['MAILTRAP_PASSWORD'];
+        $mail->Port = (int)$config['MAILTRAP_PORT'];
+        $mail->SMTPSecure = in_array($encryption, ['ssl', 'smtps'], true)
+            ? PHPMailer::ENCRYPTION_SMTPS
+            : PHPMailer::ENCRYPTION_STARTTLS;
+        // Fail fast if the SMTP port is blocked (PHPMailer's default wait is 5 minutes per email)
+        $mail->Timeout = 15;
         $mail->CharSet = 'UTF-8';
-        $mail->setFrom($_ENV['MAIL_FROM_ADDRESS'], $_ENV['MAIL_FROM_NAME']);
+        $mail->setFrom($config['MAIL_FROM_ADDRESS'], $config['MAIL_FROM_NAME']);
         $mail->isHTML(true);
 
         return $mail;
+    }
+
+    private static function env(string $name): string
+    {
+        $value = $_ENV[$name] ?? getenv($name);
+        return is_string($value) ? trim($value) : '';
     }
 
     private function log(string $level, string $message, array $context = []): void
@@ -130,6 +145,12 @@ final class EmailService
             'context' => $context,
         ], JSON_UNESCAPED_SLASHES) . PHP_EOL;
 
-        file_put_contents($this->logFile, $line, FILE_APPEND | LOCK_EX);
+        @file_put_contents($this->logFile, $line, FILE_APPEND | LOCK_EX);
+
+        // Failures also go to the PHP error log, which shows in Render's Logs tab
+        // (the log file above is wiped whenever Render restarts)
+        if ($level === 'error') {
+            error_log('PlanGenius email: ' . trim($line));
+        }
     }
 }

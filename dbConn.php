@@ -24,6 +24,8 @@ try {
   $conn = new PDO("pgsql:host=$host;port=$port;dbname=$dbname;sslmode=require", $user, $password);
   $conn->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 } catch (PDOException $e) {
-  die("Connection failed: " . $e->getMessage());
+  error_log("PlanGenius DB connection failed: " . $e->getMessage());
+  http_response_code(503);
+  die("The service is temporarily unavailable. Please try again in a moment.");
 }
 ?>
