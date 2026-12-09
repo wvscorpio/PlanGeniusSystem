@@ -42,10 +42,10 @@ if ($start >$end) {
     exit;
 }
 
-// A semester that has already ended cannot be added. The start date may be in the past,
-// so the semester the student is currently in (already started) can still be added.
-if ($end < $today) {
-    echo json_encode(['success' => false, 'error' => 'This semester has already ended (end date ' . $end->format('d M Y') . '). The end date must be today or later.']);
+// A new semester plan must start today or later: a start date that has already passed is refused.
+// (The end date is already checked to be on or after the start date, so it is also today or later.)
+if ($start < $today) {
+    echo json_encode(['success' => false, 'error' => 'The start date (' . $start->format('d M Y') . ') has already passed. A semester plan must start today or later.']);
     exit;
 }
 
