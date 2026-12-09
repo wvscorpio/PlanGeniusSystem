@@ -168,6 +168,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
                 exit;
             }
 
+            // Same rule as adding: the end date cannot be CHANGED to a day that has already passed.
+            // Keeping the existing end date is allowed, so a past semester can still be renamed.
+            if ($endDate !== substr((string)$semester['endDate'], 0, 10) && $end < new DateTime('today')) {
+                echo json_encode(['success' => false, 'error' => 'The end date (' . $end->format('d M Y') . ') has already passed. The end date must be today or later.']);
+                exit;
+            }
+
             $checkName = $conn->prepare('SELECT 1 FROM "SemesterPlan" WHERE "studentID" = :studentID AND LOWER("semesterName") = LOWER(:semesterName) AND "semesterID" <> :semesterID LIMIT 1');
             $checkName->execute([':studentID' => $studentID, ':semesterName' => $semesterName, ':semesterID' => $semesterID]);
             if ($checkName->fetch()) {
@@ -543,7 +550,7 @@ try {
                     </div>
                     <div class="form-group" style="margin-bottom:0;">
                         <label>End Date</label>
-                        <input id="endDate" name="endDate" type="date" class="form-control" required>
+                        <input id="endDate" name="endDate" type="date" min="<?= date('Y-m-d') ?>" class="form-control" required>
                     </div>
                 </div>
                 <button type="submit" class="btn btn-primary btn-block" id="addSemesterBtn" style="margin-top:18px;">Add Semester Plan</button>
@@ -979,7 +986,11 @@ try {
             document.getElementById('editSemesterId').value = semId;
             document.getElementById('editSemesterName').value = semester.semesterName;
             document.getElementById('editStartDate').value = semester.startDate;
-            document.getElementById('editEndDate').value = semester.endDate;
+            const editEnd = document.getElementById('editEndDate');
+            editEnd.value = semester.endDate;
+            // Past end dates can't be picked; a past semester keeps its own end date as the earliest choice
+            const todayLocal = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+            editEnd.min = (semester.endDate && semester.endDate < todayLocal) ? semester.endDate : todayLocal;
             openModal('editSemesterModal');
         }
 
