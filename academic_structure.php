@@ -168,9 +168,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && strpos($_SERVER['CONTENT_TYPE'] ?? 
                 exit;
             }
 
-            // Same rule as adding: the end date cannot be CHANGED to a day that has already passed.
-            // Keeping the existing end date is allowed, so a past semester can still be renamed.
-            if ($endDate !== substr((string)$semester['endDate'], 0, 10) && $end < new DateTime('today')) {
+            // Same rule as adding: the start date cannot be CHANGED to a day that has already passed.
+            // Keeping the existing start date is allowed, so a semester that has already started
+            // can still be renamed or have its end date extended.
+            $todayDate = new DateTime('today');
+            if ($startDate !== substr((string)$semester['startDate'], 0, 10) && $start < $todayDate) {
+                echo json_encode(['success' => false, 'error' => 'The start date (' . $start->format('d M Y') . ') has already passed. A semester plan must start today or later.']);
+                exit;
+            }
+            // The end date cannot be changed to a day that has already passed either.
+            if ($endDate !== substr((string)$semester['endDate'], 0, 10) && $end < $todayDate) {
                 echo json_encode(['success' => false, 'error' => 'The end date (' . $end->format('d M Y') . ') has already passed. The end date must be today or later.']);
                 exit;
             }
@@ -546,7 +553,7 @@ try {
                 <div class="form-row">
                     <div class="form-group" style="margin-bottom:0;">
                         <label>Start Date</label>
-                        <input id="startDate" name="startDate" type="date" class="form-control" required>
+                        <input id="startDate" name="startDate" type="date" min="<?= date('Y-m-d') ?>" class="form-control" required>
                     </div>
                     <div class="form-group" style="margin-bottom:0;">
                         <label>End Date</label>
@@ -985,11 +992,13 @@ try {
             if (!semester) return;
             document.getElementById('editSemesterId').value = semId;
             document.getElementById('editSemesterName').value = semester.semesterName;
-            document.getElementById('editStartDate').value = semester.startDate;
+            const todayLocal = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+            // Past days can't be picked; a semester that already started/ended keeps its own date as the earliest choice
+            const editStart = document.getElementById('editStartDate');
+            editStart.value = semester.startDate;
+            editStart.min = (semester.startDate && semester.startDate < todayLocal) ? semester.startDate : todayLocal;
             const editEnd = document.getElementById('editEndDate');
             editEnd.value = semester.endDate;
-            // Past end dates can't be picked; a past semester keeps its own end date as the earliest choice
-            const todayLocal = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
             editEnd.min = (semester.endDate && semester.endDate < todayLocal) ? semester.endDate : todayLocal;
             openModal('editSemesterModal');
         }
